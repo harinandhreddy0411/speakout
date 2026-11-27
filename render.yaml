@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: speakout-voice-companion
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: TZ
+        value: Asia/Kolkata
+      - key: SPEAKOUT_DB_PATH
+        value: /tmp/speakout_ledger.db

@@ -3,132 +3,447 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SpeakOut! Voice Bill &amp; EMI Companion</title>
+  <title>SpeakOut! — Voice Bills, EMIs &amp; Scam Protection</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div id="startSplash" class="splash-overlay" role="dialog" aria-modal="true" aria-label="Start SpeakOut">
-    <div class="splash-card">
+  <div id="launchSplashOverlay" class="launch-splash-overlay" role="dialog" aria-modal="true" aria-label="Start SpeakOut">
+    <div class="launch-splash-card">
+      <div class="splash-brand-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" class="icon-large" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+          <line x1="12" y1="19" x2="12" y2="22"/>
+        </svg>
+      </div>
       <h1 class="splash-title">SpeakOut!</h1>
-      <p class="splash-subtitle">Voice-First Bill, EMI &amp; Scam Companion for Low-Vision Users</p>
-      <button id="startAppButton" class="primary-action-button splash-button" type="button">
-        TAP ANYWHERE TO START
+      <p class="splash-description">
+        Clear voice control for credit cards, EMIs, utility bills, scam SMS checks, and 22pt large-print statements.
+      </p>
+      <button id="startExperienceButton" class="btn-primary splash-cta" type="button">
+        Start with Voice
       </button>
-      <p class="splash-hint">Enables clear voice guidance and audio chimes</p>
+      <p class="splash-footnote">Supports Indian English, हिंदी (Hindi), and తెలుగు (Telugu)</p>
     </div>
   </div>
 
-  <main class="app-shell">
-    <header class="top-bar">
-      <div class="brand-row">
-        <span class="brand-name">SpeakOut!</span>
-        <span id="sampleDataBadge" class="status-badge badge-warning">SAMPLE DATA</span>
-      </div>
-      <div id="dependencyStatusBar" class="dependency-bar" aria-live="polite">
-        Loading system status...
-      </div>
-      <div class="language-toggle" role="group" aria-label="Select spoken language">
-        <button class="lang-button active" data-lang="en" type="button">English</button>
-        <button class="lang-button" data-lang="hi" type="button">हिंदी / Hinglish</button>
-        <button class="lang-button" data-lang="te" type="button">తెలుగు / Tenglish</button>
-      </div>
-    </header>
-
-    <section id="httpWarningBanner" class="alert-banner hidden" role="alert">
-      Microphone requires HTTPS or localhost. Use the high-contrast tap cards or command box below.
-    </section>
-
-    <section class="response-stage" aria-live="assertive">
-      <div class="state-row">
-        <span id="fsmStatePill" class="state-pill">IDLE</span>
-        <span id="heardTranscript" class="heard-text"></span>
-      </div>
-      <p id="spokenOutput" class="spoken-output">
-        Tap the big yellow button below and ask about your bills or EMIs.
-      </p>
-    </section>
-
-    <section id="confirmTwinPanel" class="confirm-panel hidden" aria-label="Payment Confirmation">
-      <button id="confirmPayButton" class="confirm-twin-button" type="button">
-        CONFIRM PAYMENT
-      </button>
-      <div class="confirm-secondary-row">
-        <button id="confirmCancelButton" class="danger-button" type="button">CANCEL</button>
-        <button id="confirmFamilyButton" class="secondary-button" type="button">ASK MY SON</button>
-      </div>
-    </section>
-
-    <section id="handoffPanel" class="handoff-panel hidden" aria-label="Payment Handoff">
-      <h2 class="panel-heading">Demo Payment Handoff (Test Payee VPA)</h2>
-      <p id="handoffSummary" class="panel-text"></p>
-      <p id="handoffNotice" class="panel-note"></p>
-      <div class="handoff-actions">
-        <a id="upiLaunchLink" class="confirm-twin-button link-button" href="#">OPEN UPI APP (DEMO)</a>
-        <a id="whatsappShareLink" class="secondary-button link-button hidden" href="#" target="_blank" rel="noopener">
-          SHARE ON WHATSAPP
-        </a>
-      </div>
-    </section>
-
-    <section id="largePrintReadyPanel" class="handoff-panel hidden" aria-label="Large Print Statement">
-      <h2 class="panel-heading">22pt Large-Print Statement Ready</h2>
-      <a id="downloadLargePrintLink" class="confirm-twin-button link-button" href="#" target="_blank" rel="noopener">
-        DOWNLOAD LARGE-PRINT PDF
-      </a>
-    </section>
-
-    <section id="fallbackCardsPanel" class="fallback-panel hidden" aria-label="Quick Bill Cards">
-      <h2 class="panel-heading">Tap a Bill Directly</h2>
-      <div id="fallbackCardsList" class="fallback-cards-grid"></div>
-    </section>
-
-    <section class="voice-controls">
-      <button id="micButton" class="mic-button" type="button" aria-label="Tap to Speak">
-        TAP TO SPEAK
-      </button>
-      <div class="secondary-controls-row">
-        <button id="repeatButton" class="secondary-button" type="button">REPEAT</button>
-        <button id="askFamilyButton" class="secondary-button" type="button">ASK FAMILY</button>
-      </div>
-      <form id="textCommandForm" class="command-form">
-        <label for="textCommandInput" class="sr-only">Type or dictate with Wispr Flow</label>
-        <input
-          id="textCommandInput"
-          class="command-input"
-          type="text"
-          placeholder="Type or dictate here (e.g. Naa TV EMI enni months pending undi?)"
-          autocomplete="off"
-        />
-        <button class="secondary-button send-button" type="submit">SEND</button>
-      </form>
-    </section>
-
-    <details class="utility-drawer">
-      <summary class="drawer-summary">Check Suspicious Bill SMS (Scam Checker)</summary>
-      <div class="drawer-body">
-        <input id="smsSenderInput" class="command-input" type="text" placeholder="Optional Sender ID (e.g. VM-HDFCBK-S or 9876543210)" />
-        <textarea id="smsTextInput" class="command-textarea" rows="3" placeholder="Paste the bill SMS message here..."></textarea>
-        <button id="checkScamButton" class="primary-action-button" type="button">CHECK MESSAGE ALOUD</button>
-        <div id="scamResultBox" class="result-box hidden"></div>
-      </div>
-    </details>
-
-    <details id="pdfDrawer" class="utility-drawer">
-      <summary class="drawer-summary">Unlock Statement PDF &amp; 22pt Large-Print</summary>
-      <div class="drawer-body">
-        <p class="panel-note">
-          DPDP Zero-Retention Policy: PDFs are unlocked in memory only. Passwords and files are never saved or logged.
-        </p>
-        <input id="pdfFileInput" class="command-input" type="file" accept="application/pdf" />
-        <input id="pdfPasswordInput" class="command-input" type="password" placeholder="Statement PDF password (typed)" />
-        <div class="secondary-controls-row">
-          <button id="uploadPdfButton" class="primary-action-button" type="button">UNLOCK &amp; PARSE PDF</button>
-          <button id="loadSamplePdfButton" class="secondary-button" type="button">LOAD SAMPLE LOCKED PDF</button>
+  <header class="site-navbar">
+    <div class="navbar-inner">
+      <div class="navbar-brand">
+        <span class="navbar-logo-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" class="icon-small" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+          </svg>
+        </span>
+        <div class="navbar-brand-text">
+          <span class="brand-wordmark">SpeakOut!</span>
+          <span class="brand-sublabel">Voice Bill &amp; EMI Companion</span>
         </div>
-        <div id="pdfResultBox" class="result-box hidden"></div>
       </div>
-    </details>
+
+      <button id="languageTriggerButton" class="language-trigger-pill" type="button" aria-haspopup="dialog" aria-controls="languageModalBackdrop">
+        <span class="language-glyphs" aria-hidden="true">A / अ / అ</span>
+        <span id="languageTriggerLabel">English</span>
+        <svg viewBox="0 0 24 24" class="icon-tiny" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="6 9 12 15 18 9"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="httpContextWarning" class="global-warning-banner hidden" role="alert">
+    Browser microphone requires HTTPS or localhost. Use the quick buttons or text bar below.
+  </div>
+
+  <main class="workspace-grid">
+    <section class="assistant-column" aria-label="Voice Assistant">
+      <div class="assistant-panel">
+        <div class="assistant-panel-header">
+          <div class="assistant-title-group">
+            <span class="assistant-title">Voice Assistant</span>
+            <span id="activeVoiceModeLabel" class="assistant-subtitle">Indian English • Say "Switch to Hindi" or "Telugu" anytime</span>
+          </div>
+          <span id="fsmStateBadge" class="state-chip">Ready</span>
+        </div>
+
+        <div id="conversationThread" class="conversation-thread" aria-live="assertive"></div>
+
+        <div id="liveSpeechPreview" class="live-speech-preview hidden">
+          <div class="live-speech-row">
+            <span id="liveSpeechText">Listening...</span>
+            <span class="mic-level-track" aria-hidden="true">
+              <span id="micLevelFill" class="mic-level-fill"></span>
+            </span>
+          </div>
+        </div>
+
+        <section id="paymentConfirmSheet" class="inline-action-card confirm-highlight hidden" aria-label="Payment Confirmation">
+          <div class="inline-card-header">
+            <span class="tag-pill tag-warning">2-Step Safety Confirmation</span>
+            <span id="confirmCountdownLabel" class="countdown-text">3:00 left</span>
+          </div>
+          <div class="countdown-track" aria-hidden="true">
+            <div id="confirmCountdownFill" class="countdown-fill"></div>
+          </div>
+          <p id="confirmSheetSummary" class="inline-card-body"></p>
+          <button id="confirmPaymentButton" class="btn-primary" type="button">Confirm Payment</button>
+          <div class="inline-two-col">
+            <button id="cancelPaymentButton" class="btn-danger-outline" type="button">Cancel</button>
+            <button id="confirmAskFamilyButton" class="btn-secondary" type="button">Ask Family</button>
+          </div>
+        </section>
+
+        <section id="handoffReceiptCard" class="inline-action-card hidden" aria-label="Payment or Family Handoff">
+          <div class="inline-card-header">
+            <span id="handoffBadge" class="tag-pill tag-success">Payment Handoff</span>
+            <button id="closeHandoffCardButton" class="card-dismiss-btn" type="button" aria-label="Close">&times;</button>
+          </div>
+          <h3 id="handoffCardTitle" class="inline-card-title"></h3>
+          <p id="handoffCardSummary" class="inline-card-body"></p>
+
+          <div id="upiQrSection" class="upi-qr-panel hidden">
+            <div id="upiQrContainer" class="upi-qr-box" aria-label="Scannable UPI QR Code"></div>
+            <div class="upi-vpa-row">
+              <span class="upi-vpa-label">Demo UPI ID: <strong id="upiPayeeVpaText"></strong></span>
+              <button id="copyUpiVpaButton" class="mini-btn-outline" type="button">Copy ID</button>
+            </div>
+          </div>
+
+          <div id="whatsappMessagePreview" class="whatsapp-preview-box hidden"></div>
+
+          <p id="handoffCardNotice" class="inline-card-note"></p>
+
+          <div class="inline-action-stack">
+            <a id="upiIntentButton" class="btn-secondary btn-link hidden" href="#">Open UPI App (Mobile Only)</a>
+            <button id="markDemoPaidButton" class="btn-primary hidden" type="button">Mark Demo Payment Completed</button>
+            <a id="whatsappHandoffButton" class="btn-success btn-link hidden" href="#" target="_blank" rel="noopener">Share on WhatsApp</a>
+          </div>
+        </section>
+
+        <section id="largePrintReceiptCard" class="inline-action-card hidden" aria-label="Large Print Statement">
+          <div class="inline-card-header">
+            <span class="tag-pill tag-success">22pt Large-Print PDF</span>
+            <button id="closeLargePrintButton" class="card-dismiss-btn" type="button" aria-label="Close">&times;</button>
+          </div>
+          <h3 class="inline-card-title">Large-Print Statement Ready</h3>
+          <a id="downloadLargePrintButton" class="btn-primary btn-link" href="#" target="_blank" rel="noopener">Download 22pt PDF</a>
+        </section>
+
+        <div class="assistant-footer-dock">
+          <div class="prompt-chips-strip" aria-label="Quick voice prompts">
+            <button class="prompt-chip" data-prompt="What bills are due this week?" type="button">Bills this week</button>
+            <button class="prompt-chip" data-prompt="What are my EMIs?" type="button">My EMIs</button>
+            <button class="prompt-chip" data-prompt="Naa TV EMI enni months pending undi?" type="button">TV EMI left?</button>
+            <button class="prompt-chip" data-prompt="Pay my HDFC bill" type="button">Pay HDFC</button>
+          </div>
+
+          <div class="voice-controls-row">
+            <button id="repeatVoiceButton" class="dock-secondary-btn" type="button">
+              <svg viewBox="0 0 24 24" class="icon-small" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="1 4 1 10 7 10"/>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+              </svg>
+              <span>Repeat</span>
+            </button>
+
+            <button id="primaryMicButton" class="dock-mic-btn" type="button" aria-label="Tap to Speak">
+              <svg viewBox="0 0 24 24" class="icon-medium" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                <line x1="12" y1="19" x2="12" y2="22"/>
+              </svg>
+              <span id="micButtonLabel">Tap to Speak</span>
+            </button>
+
+            <button id="askFamilyDockButton" class="dock-secondary-btn" type="button">
+              <svg viewBox="0 0 24 24" class="icon-small" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                <circle cx="9" cy="7" r="4"/>
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+              </svg>
+              <span>Family</span>
+            </button>
+          </div>
+
+          <form id="commandInputForm" class="command-input-form">
+            <label for="commandTextInput" class="sr-only">Type or dictate with Wispr Flow</label>
+            <input
+              id="commandTextInput"
+              class="command-text-input"
+              type="text"
+              placeholder="Type or dictate with Wispr Flow..."
+              autocomplete="off"
+            />
+            <button class="command-send-btn" type="submit" aria-label="Send">
+              <svg viewBox="0 0 24 24" class="icon-small" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="22" y1="2" x2="11" y2="13"/>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+              </svg>
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <section class="dashboard-column" aria-label="Account Overview">
+      <div class="hero-summary-card">
+        <div class="hero-top-row">
+          <div>
+            <p class="hero-eyebrow">Unpaid Due This Cycle</p>
+            <p id="heroTotalDueAmount" class="hero-amount">₹0</p>
+          </div>
+        </div>
+        <p id="heroBreakdownText" class="hero-breakdown-line">Loading cycle summary...</p>
+        <div class="hero-metrics-strip">
+          <div class="hero-metric-item">
+            <span class="hero-metric-label">Unpaid Bills</span>
+            <span id="heroBillsCount" class="hero-metric-value">0</span>
+          </div>
+          <div class="hero-metric-divider" aria-hidden="true"></div>
+          <div class="hero-metric-item">
+            <span class="hero-metric-label">Active EMIs</span>
+            <span id="heroEmisCount" class="hero-metric-value">0</span>
+          </div>
+          <div class="hero-metric-divider" aria-hidden="true"></div>
+          <div class="hero-metric-item">
+            <span class="hero-metric-label">Next Due Date</span>
+            <span id="heroNextDueDate" class="hero-metric-value">--</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="quick-actions-grid" aria-label="Account Tools">
+        <button id="quickActionLinkBill" class="quick-action-tile" type="button">
+          <span class="tile-icon tile-icon-brand" aria-hidden="true">
+            <svg viewBox="0 0 24 24" class="icon-medium" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="5" width="20" height="14" rx="2"/>
+              <line x1="2" y1="10" x2="22" y2="10"/>
+            </svg>
+          </span>
+          <span class="tile-title">Add Card / Bill</span>
+          <span class="tile-subtitle">Bharat Connect</span>
+        </button>
+
+        <button id="quickActionScamCheck" class="quick-action-tile" type="button">
+          <span class="tile-icon tile-icon-danger" aria-hidden="true">
+            <svg viewBox="0 0 24 24" class="icon-medium" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>
+              <line x1="12" y1="8" x2="12" y2="12"/>
+              <line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+          </span>
+          <span class="tile-title">Scam SMS</span>
+          <span class="tile-subtitle">Verify Aloud</span>
+        </button>
+
+        <button id="quickActionPdfVault" class="quick-action-tile" type="button">
+          <span class="tile-icon tile-icon-amber" aria-hidden="true">
+            <svg viewBox="0 0 24 24" class="icon-medium" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="16" y1="13" x2="8" y2="13"/>
+              <line x1="16" y1="17" x2="8" y2="17"/>
+            </svg>
+          </span>
+          <span class="tile-title">PDF Vault</span>
+          <span class="tile-subtitle">22pt Print</span>
+        </button>
+      </div>
+
+      <div class="ledger-card">
+        <div class="ledger-tabs-bar" role="tablist" aria-label="Account sections">
+          <button class="ledger-tab-button active" data-tab="bills" role="tab" aria-selected="true" type="button">
+            <span>Bills</span>
+            <span id="billsCountBadge" class="tab-count-pill">0</span>
+          </button>
+          <button class="ledger-tab-button" data-tab="emis" role="tab" aria-selected="false" type="button">
+            <span>Active EMIs</span>
+            <span id="emisCountBadge" class="tab-count-pill">0</span>
+          </button>
+          <button class="ledger-tab-button" data-tab="statements" role="tab" aria-selected="false" type="button">
+            <span>Statements</span>
+            <span id="statementsCountBadge" class="tab-count-pill">0</span>
+          </button>
+        </div>
+
+        <div id="billsTabPanel" class="ledger-tab-panel" role="tabpanel">
+          <div id="activeBillsContainer" class="ledger-items-list"></div>
+        </div>
+
+        <div id="emisTabPanel" class="ledger-tab-panel hidden" role="tabpanel">
+          <div id="activeEmisContainer" class="ledger-items-list"></div>
+        </div>
+
+        <div id="statementsTabPanel" class="ledger-tab-panel hidden" role="tabpanel">
+          <div id="savedStatementsContainer" class="ledger-items-list"></div>
+        </div>
+      </div>
+    </section>
   </main>
+
+  <footer class="quiet-footer">
+    <span>SpeakOut! Demo Ledger (Zero-Retention Local Mode)</span>
+    <span aria-hidden="true">•</span>
+    <button id="openDiagnosticsButton" class="footer-link-button" type="button">System Diagnostics</button>
+  </footer>
+
+  <div id="languageModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="languageModalTitle">
+    <div class="modal-card modal-compact">
+      <div class="modal-header">
+        <div>
+          <h2 id="languageModalTitle" class="modal-title">Choose Spoken Language</h2>
+          <p class="modal-subtitle">Or say "Switch to Hindi" / "Switch to Telugu" anytime</p>
+        </div>
+        <button class="icon-close-btn" data-close-modal="languageModalBackdrop" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="language-options-stack">
+        <button class="language-option-row active" data-lang="en" type="button">
+          <span class="language-option-primary">English (India)</span>
+          <span class="language-option-secondary">Indian English voice &amp; recognition</span>
+        </button>
+        <button class="language-option-row" data-lang="hi" type="button">
+          <span class="language-option-primary">हिंदी (Hindi / Hinglish)</span>
+          <span class="language-option-secondary">हिंदी और हिंग्लिश में पूछें</span>
+        </button>
+        <button class="language-option-row" data-lang="te" type="button">
+          <span class="language-option-primary">తెలుగు (Telugu / Tenglish)</span>
+          <span class="language-option-secondary">తెలుగు లేదా టెంగ్లిష్‌లో అడగండి</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="bbpsModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bbpsModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="bbpsModalTitle" class="modal-title">Add Card, Loan or Bill</h2>
+          <p class="modal-subtitle">Fetch via Bharat Connect (BBPS Sandbox) with Mobile + Last 4 Digits</p>
+        </div>
+        <button class="icon-close-btn" data-close-modal="bbpsModalBackdrop" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="bbps-category-tabs" role="tablist" aria-label="Biller category">
+          <button class="bbps-category-tab active" data-category="CREDIT_CARD" type="button">Credit Card</button>
+          <button class="bbps-category-tab" data-category="LOAN" type="button">Loan EMI</button>
+          <button class="bbps-category-tab" data-category="UTILITY" type="button">Utility</button>
+        </div>
+
+        <div class="form-field">
+          <label for="bbpsBillerSelect" class="form-label">Select Bank / Biller</label>
+          <select id="bbpsBillerSelect" class="form-input"></select>
+        </div>
+
+        <div class="form-field">
+          <label for="bbpsMobileInput" class="form-label">Registered 10-Digit Mobile Number</label>
+          <input id="bbpsMobileInput" class="form-input" type="tel" inputmode="numeric" maxlength="10" placeholder="Enter 10-digit mobile number" />
+        </div>
+
+        <div class="form-field">
+          <label id="bbpsIdentifierLabel" for="bbpsLast4Input" class="form-label">Last 4 Digits of Credit Card</label>
+          <input id="bbpsLast4Input" class="form-input" type="text" inputmode="numeric" maxlength="4" placeholder="Enter 4 digits" />
+        </div>
+
+        <button id="fetchBbpsBillButton" class="btn-primary" type="button">Fetch &amp; Add to Account</button>
+        <div id="bbpsFetchFeedback" class="result-panel hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="scamModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="scamModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="scamModalTitle" class="modal-title">Scam SMS Shield</h2>
+          <p class="modal-subtitle">Detects phishing links, advance-fee scams, OTP traps &amp; AI prompt injections</p>
+        </div>
+        <button class="icon-close-btn" data-close-modal="scamModalBackdrop" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-field">
+          <label for="smsSenderField" class="form-label">Sender ID (Optional)</label>
+          <input id="smsSenderField" class="form-input" type="text" placeholder="e.g. VM-HDFCBK-S or 9876543210" />
+        </div>
+        <div class="form-field">
+          <label for="smsMessageField" class="form-label">Suspicious Message</label>
+          <textarea id="smsMessageField" class="form-textarea" rows="4" placeholder="Paste the SMS or WhatsApp message here..."></textarea>
+        </div>
+        <button id="runScamCheckButton" class="btn-primary" type="button">Check Message Aloud</button>
+
+        <div id="scamVerdictCard" class="result-panel hidden">
+          <div class="verdict-row">
+            <span id="scamVerdictPill" class="tag-pill"></span>
+            <span id="scamScoreText" class="score-label"></span>
+          </div>
+          <div class="risk-bar-track" aria-hidden="true">
+            <div id="scamRiskMeterFill" class="risk-bar-fill"></div>
+          </div>
+          <ul id="scamReasonsList" class="reasons-list"></ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="pdfModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pdfModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="pdfModalTitle" class="modal-title">Statement PDF Vault</h2>
+          <p class="modal-subtitle">Unlock encrypted bank PDFs in RAM &amp; export 22pt large-print statements</p>
+        </div>
+        <button class="icon-close-btn" data-close-modal="pdfModalBackdrop" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="privacy-notice-box">
+          DPDP Zero-Retention: PDFs unlock strictly in memory. Passwords and uploaded files are never saved to disk or logged.
+        </div>
+
+        <label for="pdfUploadInput" class="file-picker-box">
+          <svg viewBox="0 0 24 24" class="icon-medium" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          <span id="pdfDropzoneLabel" class="file-picker-title">Choose Statement PDF</span>
+          <span class="file-picker-subtitle">Max 10 MB • Selectable-text PDF</span>
+          <input id="pdfUploadInput" class="sr-only" type="file" accept="application/pdf" />
+        </label>
+
+        <div class="form-field">
+          <label for="pdfPasswordField" class="form-label">Statement Password</label>
+          <div class="password-field-row">
+            <input id="pdfPasswordField" class="form-input password-input" type="password" placeholder="Enter PDF password" />
+            <button id="togglePasswordVisibility" class="password-toggle-button" type="button" aria-label="Show password">
+              <svg viewBox="0 0 24 24" class="icon-small" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8Z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <button id="unlockPdfButton" class="btn-primary" type="button">Unlock &amp; Register Statement</button>
+        <button id="loadSampleLockedButton" class="btn-secondary" type="button">Test with Sample Locked HDFC PDF (HARI4821)</button>
+
+        <div id="pdfStatusFeedback" class="result-panel hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="diagnosticsModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="diagnosticsModalTitle">
+    <div class="modal-card modal-compact">
+      <div class="modal-header">
+        <div>
+          <h2 id="diagnosticsModalTitle" class="modal-title">System Diagnostics</h2>
+          <p class="modal-subtitle">Local runtime &amp; voice configuration</p>
+        </div>
+        <button class="icon-close-btn" data-close-modal="diagnosticsModalBackdrop" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="diagnosticsListBody" class="diagnostics-list">Loading...</div>
+    </div>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>

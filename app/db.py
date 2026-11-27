@@ -208,7 +208,9 @@ class LedgerRepository:
 
     def get_bills(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM bills ORDER BY due_date ASC").fetchall()
+            rows = conn.execute(
+                "SELECT * FROM bills ORDER BY CASE WHEN status = 'PAID' THEN 1 ELSE 0 END, due_date ASC"
+            ).fetchall()
             return [dict(r) for r in rows]
 
     def get_bill_by_id(self, bill_id: int) -> dict[str, Any] | None:
@@ -220,7 +222,7 @@ class LedgerRepository:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT e.*, b.biller_name, b.biller_key, b.account_last4, b.total_due AS card_total_due, b.min_due AS card_min_due
+                SELECT e.*, b.biller_name, b.biller_key, b.account_last4, b.total_due AS card_total_due, b.min_due AS card_min_due, b.status AS card_status
                 FROM card_emis e
                 JOIN bills b ON b.id = e.card_bill_id
                 ORDER BY e.id ASC
@@ -230,7 +232,9 @@ class LedgerRepository:
 
     def get_loan_emis(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM loan_emis ORDER BY due_date ASC").fetchall()
+            rows = conn.execute(
+                "SELECT * FROM loan_emis ORDER BY CASE WHEN status = 'PAID' THEN 1 ELSE 0 END, due_date ASC"
+            ).fetchall()
             return [dict(r) for r in rows]
 
     def get_loan_emi_by_id(self, loan_id: int) -> dict[str, Any] | None:
@@ -256,6 +260,134 @@ class LedgerRepository:
             item = dict(row)
             item["transactions"] = json.loads(item.pop("transactions_json"))
             return item
+
+    def upsert_bbps_bill(
+        self,
+        biller_name: str,
+        biller_key: str,
+        bill_type: str,
+        account_last4: str,
+        total_due: int,
+        min_due: int,
+        due_date: str,
+    ) -> dict[str, Any]:
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id, version FROM bills WHERE biller_key = ?", (biller_key,)
+            ).fetchone()
+
+            if existing:
+                bill_id = existing["id"]
+                new_version = existing["version"] + 1
+                conn.execute(
+                    """
+                    UPDATE bills
+                    SET biller_name = ?, bill_type = ?, account_last4 = ?, total_due = ?, min_due = ?, due_date = ?, status = 'UNPAID', version = ?, is_sample = 1
+                    WHERE id = ?
+                    """,
+                    (biller_name, bill_type, account_last4, total_due, min_due, due_date, new_version, bill_id),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO bills (biller_name, biller_key, bill_type, account_last4, total_due, min_due, due_date, status, version, is_sample)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'UNPAID', 1, 1)
+                    """,
+                    (biller_name, biller_key, bill_type, account_last4, total_due, min_due, due_date),
+                )
+                bill_id = cur.lastrowid
+
+            conn.execute(
+                "INSERT INTO audit_logs (event_type, detail, created_at) VALUES (?, ?, ?)",
+                ("BBPS_SANDBOX_BILL_FETCH", f"bill_id={bill_id} biller_key={biller_key} last4={account_last4}", ist_now().isoformat()),
+            )
+            row = conn.execute("SELECT * FROM bills WHERE id = ?", (bill_id,)).fetchone()
+            return dict(row)
+
+    def upsert_bbps_loan(
+        self,
+        lender_name: str,
+        item_name: str,
+        monthly_amount: int,
+        total_months: int,
+        paid_months: int,
+        due_date: str,
+        account_last4: str,
+    ) -> dict[str, Any]:
+        remaining_months = max(0, total_months - paid_months)
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id, version FROM loan_emis WHERE lender_name = ? AND item_name = ?",
+                (lender_name, item_name),
+            ).fetchone()
+
+            if existing:
+                loan_id = existing["id"]
+                new_version = existing["version"] + 1
+                conn.execute(
+                    """
+                    UPDATE loan_emis
+                    SET monthly_amount = ?, total_months = ?, paid_months = ?, remaining_months = ?, due_date = ?, status = 'UNPAID', version = ?, is_sample = 1
+                    WHERE id = ?
+                    """,
+                    (monthly_amount, total_months, paid_months, remaining_months, due_date, new_version, loan_id),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO loan_emis (lender_name, item_name, monthly_amount, total_months, paid_months, remaining_months, due_date, status, version, is_sample)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'UNPAID', 1, 1)
+                    """,
+                    (lender_name, item_name, monthly_amount, total_months, paid_months, remaining_months, due_date),
+                )
+                loan_id = cur.lastrowid
+
+            conn.execute(
+                "INSERT INTO audit_logs (event_type, detail, created_at) VALUES (?, ?, ?)",
+                ("BBPS_SANDBOX_LOAN_FETCH", f"loan_id={loan_id} lender={lender_name} last4={account_last4}", ist_now().isoformat()),
+            )
+            row = conn.execute("SELECT * FROM loan_emis WHERE id = ?", (loan_id,)).fetchone()
+            return dict(row)
+
+    def mark_entity_paid(self, entity_type: str, entity_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            if entity_type == "bill":
+                row = conn.execute("SELECT * FROM bills WHERE id = ?", (entity_id,)).fetchone()
+                if not row:
+                    return None
+                conn.execute(
+                    "UPDATE bills SET status = 'PAID', version = version + 1 WHERE id = ?",
+                    (entity_id,),
+                )
+                conn.execute(
+                    "INSERT INTO audit_logs (event_type, detail, created_at) VALUES (?, ?, ?)",
+                    ("DEMO_BILL_MARKED_PAID", f"bill_id={entity_id}", ist_now().isoformat()),
+                )
+                updated = conn.execute("SELECT * FROM bills WHERE id = ?", (entity_id,)).fetchone()
+                return dict(updated)
+
+            if entity_type == "loan_emi":
+                row = conn.execute("SELECT * FROM loan_emis WHERE id = ?", (entity_id,)).fetchone()
+                if not row:
+                    return None
+                new_paid = min(int(row["total_months"]), int(row["paid_months"]) + 1)
+                new_remaining = max(0, int(row["total_months"]) - new_paid)
+                conn.execute(
+                    """
+                    UPDATE loan_emis
+                    SET status = 'PAID', paid_months = ?, remaining_months = ?, version = version + 1
+                    WHERE id = ?
+                    """,
+                    (new_paid, new_remaining, entity_id),
+                )
+                conn.execute(
+                    "INSERT INTO audit_logs (event_type, detail, created_at) VALUES (?, ?, ?)",
+                    ("DEMO_LOAN_MARKED_PAID", f"loan_id={entity_id}", ist_now().isoformat()),
+                )
+                updated = conn.execute("SELECT * FROM loan_emis WHERE id = ?", (entity_id,)).fetchone()
+                return dict(updated)
+
+            return None
 
     def upsert_parsed_statement(
         self,
@@ -283,7 +415,7 @@ class LedgerRepository:
                 conn.execute(
                     """
                     UPDATE bills
-                    SET biller_name = ?, account_last4 = ?, total_due = ?, min_due = ?, due_date = ?, version = ?, is_sample = ?
+                    SET biller_name = ?, account_last4 = ?, total_due = ?, min_due = ?, due_date = ?, status = 'UNPAID', version = ?, is_sample = ?
                     WHERE id = ?
                     """,
                     (biller_name, account_last4, total_due, min_due, due_date, new_version, sample_flag, bill_id),
@@ -292,8 +424,8 @@ class LedgerRepository:
             else:
                 cur = conn.execute(
                     """
-                    INSERT INTO bills (biller_name, biller_key, bill_type, account_last4, total_due, min_due, due_date, version, is_sample)
-                    VALUES (?, ?, 'CREDIT_CARD', ?, ?, ?, ?, 1, ?)
+                    INSERT INTO bills (biller_name, biller_key, bill_type, account_last4, total_due, min_due, due_date, status, version, is_sample)
+                    VALUES (?, ?, 'CREDIT_CARD', ?, ?, ?, ?, 'UNPAID', 1, ?)
                     """,
                     (biller_name, biller_key, account_last4, total_due, min_due, due_date, sample_flag),
                 )
@@ -337,8 +469,11 @@ class LedgerRepository:
             )
             statement_id = cur.lastrowid
 
-        self.log_audit("STATEMENT_PARSED", f"statement_id={statement_id} bill_id={bill_id} is_sample={is_sample}")
-        return {"statement_id": statement_id, "bill_id": bill_id}
+            conn.execute(
+                "INSERT INTO audit_logs (event_type, detail, created_at) VALUES (?, ?, ?)",
+                ("STATEMENT_PARSED", f"statement_id={statement_id} bill_id={bill_id} is_sample={is_sample}", ist_now().isoformat()),
+            )
+            return {"statement_id": statement_id, "bill_id": bill_id}
 
     def record_payment_handoff(
         self,

@@ -5,12 +5,39 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
+from reportlab.graphics import renderSVG
+from reportlab.graphics.barcode import qr
+from reportlab.graphics.shapes import Drawing
+
 from app.db import LedgerRepository, ist_today
-from app.intent_engine import IntentEngine
+from app.intent_engine import IntentEngine, is_pure_anaphoric_pay
 from app.normalizer import amount_to_spoken_words, detect_script_language
 
 CONFIRMATION_TTL_SECONDS = 180
 DEMO_TEST_VPA = "speakout.demo@upi"
+
+LANGUAGE_CONFIRM_TEXT: dict[str, str] = {
+    "en": "Switched to Indian English. Ask about your bills, EMIs, or statements.",
+    "hi": "भाषा हिंदी में बदल दी गई है। आप अपने बिल या ईएमआई के बारे में पूछ सकते हैं।",
+    "te": "భాష తెలుగులోకి మార్చబడింది. మీ బిల్లులు లేదా ఈఎంఐ గురించి అడగండి.",
+}
+
+
+def build_upi_qr_svg(upi_uri: str, size: int = 180) -> str:
+    try:
+        widget = qr.QrCodeWidget(upi_uri)
+        bounds = widget.getBounds()
+        width = bounds[2] - bounds[0]
+        height = bounds[3] - bounds[1]
+        drawing = Drawing(
+            size,
+            size,
+            transform=[size / width, 0, 0, size / height, 0, 0],
+        )
+        drawing.add(widget)
+        return renderSVG.drawToString(drawing)
+    except Exception:
+        return ""
 
 
 @dataclass
@@ -40,6 +67,9 @@ class SessionContext:
     pending_payment: PendingPayment | None = None
     failed_voice_turns: int = 0
     last_spoken: str = ""
+    last_whatsapp_url: str | None = None
+    last_whatsapp_summary: str | None = None
+    last_statement_id: int | None = None
 
 
 @dataclass
@@ -52,10 +82,14 @@ class TurnResponse:
     show_fallback_cards: bool = False
     requires_confirm_twin: bool = False
     confirm_token: str | None = None
+    confirm_expires_at: float | None = None
     handoff: dict[str, Any] | None = None
     whatsapp_url: str | None = None
+    whatsapp_summary: str | None = None
     statement_id: int | None = None
     open_file_picker: bool = False
+    preserve_ui: bool = False
+    switched_lang: str | None = None
     is_sample_data: bool = True
 
 
@@ -80,6 +114,14 @@ class VoiceStateMachine:
                 ctx.pending_payment = None
                 ctx.state = "IDLE"
 
+    def clear_session_handoff(self, session_id: str) -> None:
+        ctx = self.get_session(session_id)
+        ctx.pending_payment = None
+        ctx.pending_bill_for_amount = None
+        ctx.last_whatsapp_url = None
+        ctx.last_whatsapp_summary = None
+        ctx.state = "IDLE"
+
     def handle_turn(self, session_id: str, raw_text: str, requested_lang: str = "en") -> TurnResponse:
         ctx = self.get_session(session_id)
         lang = detect_script_language(raw_text, default_lang=requested_lang)
@@ -92,32 +134,67 @@ class VoiceStateMachine:
 
         parsed = self.engine.parse(raw_text, ctx.state, bills, card_emis, loan_emis)
 
+        if parsed.intent == "SWITCH_LANGUAGE" and parsed.target_lang:
+            ctx.lang = parsed.target_lang
+            msg = LANGUAGE_CONFIRM_TEXT.get(parsed.target_lang, LANGUAGE_CONFIRM_TEXT["en"])
+            return self._reply(
+                ctx,
+                "SWITCH_LANGUAGE",
+                msg,
+                is_sample,
+                preserve_ui=True,
+                switched_lang=parsed.target_lang,
+            )
+
         if parsed.intent == "CANCEL":
             ctx.state = "IDLE"
             ctx.pending_candidates = []
             ctx.pending_bill_for_amount = None
             ctx.pending_payment = None
+            ctx.last_whatsapp_url = None
+            ctx.last_whatsapp_summary = None
             ctx.failed_voice_turns = 0
             return self._reply(ctx, "CANCEL", "Cancelled. You are back on the main screen.", is_sample)
 
         if parsed.intent == "REPEAT":
             text = ctx.last_spoken or "SpeakOut is ready. Ask about your bills or EMIs."
-            return self._reply(ctx, "REPEAT", text, is_sample)
+            pending = ctx.pending_payment
+            expires_at = (
+                pending.created_at_epoch + CONFIRMATION_TTL_SECONDS
+                if pending and not pending.confirmed and ctx.state == "CONFIRMING_PAYMENT"
+                else None
+            )
+            return self._reply(
+                ctx,
+                "REPEAT",
+                text,
+                is_sample,
+                requires_confirm_twin=bool(pending and not pending.confirmed and ctx.state == "CONFIRMING_PAYMENT"),
+                confirm_token=pending.idempotency_token if pending and not pending.confirmed and ctx.state == "CONFIRMING_PAYMENT" else None,
+                confirm_expires_at=expires_at,
+                handoff=pending.handoff_payload if pending and pending.confirmed else None,
+                whatsapp_url=ctx.last_whatsapp_url if ctx.state == "FAMILY_HANDOFF" else None,
+                whatsapp_summary=ctx.last_whatsapp_summary if ctx.state == "FAMILY_HANDOFF" else None,
+                statement_id=ctx.last_statement_id,
+                preserve_ui=True,
+            )
 
         if parsed.intent == "ASK_FAMILY":
-            return self._handle_family_handoff(ctx, is_sample)
+            return self._handle_family_handoff(ctx, bills, card_emis, loan_emis, is_sample)
 
         if parsed.intent == "CONFIRM_PAY":
             return self._handle_confirm_pay(ctx, is_sample)
 
         if parsed.intent == "INVALID_CONFIRM":
+            pending = ctx.pending_payment
             return self._reply(
                 ctx,
                 "INVALID_CONFIRM",
-                "I did not hear an exact confirmation. Please say 'Confirm pay' or tap the yellow Confirm Payment button, or say 'Cancel'.",
+                "I did not hear an exact confirmation. Please say 'Confirm pay' or tap the Confirm Payment button, or say 'Cancel'.",
                 is_sample,
-                requires_confirm_twin=bool(ctx.pending_payment),
-                confirm_token=ctx.pending_payment.idempotency_token if ctx.pending_payment else None,
+                requires_confirm_twin=bool(pending),
+                confirm_token=pending.idempotency_token if pending else None,
+                confirm_expires_at=(pending.created_at_epoch + CONFIRMATION_TTL_SECONDS) if pending else None,
             )
 
         if parsed.intent == "SELECT_PAY_AMOUNT" and ctx.state == "SELECTING_PAY_AMOUNT":
@@ -125,6 +202,9 @@ class VoiceStateMachine:
 
         if parsed.intent == "DISAMBIGUATE_CHOICE" and ctx.state == "DISAMBIGUATING":
             return self._handle_disambiguation_choice(ctx, parsed, is_sample)
+
+        ctx.last_whatsapp_url = None
+        ctx.last_whatsapp_summary = None
 
         if parsed.unknown_biller:
             ctx.state = "IDLE"
@@ -153,14 +233,14 @@ class VoiceStateMachine:
             return self._reply(
                 ctx,
                 "CHECK_SCAM",
-                "Please paste or share the suspicious SMS in the Scam Checker box below and tap Check Message.",
+                "Open Scam SMS Shield to paste the suspicious message and verify it aloud.",
                 is_sample,
             )
 
         ctx.failed_voice_turns += 1
         show_cards = ctx.failed_voice_turns >= 2
         msg = (
-            "I did not catch a bill or EMI question. Tap one of your top bills below or ask again."
+            "I did not catch a bill or EMI question. Tap one of your bills on the screen or ask again."
             if show_cards
             else "I did not catch a bill or EMI question. Please tap and ask about your bills, EMIs, or statements."
         )
@@ -292,10 +372,21 @@ class VoiceStateMachine:
         is_sample: bool,
     ) -> TurnResponse:
         today = ist_today()
-        filtered = bills
+        unpaid_bills = [b for b in bills if b.get("status", "UNPAID") != "PAID"]
+        filtered = unpaid_bills
 
         if parsed.biller_query:
-            filtered = [b for b in filtered if b["biller_key"].lower() == parsed.biller_query]
+            exact = [b for b in bills if b["biller_key"].lower() == parsed.biller_query]
+            if exact and all(b.get("status") == "PAID" for b in exact):
+                b = exact[0]
+                ctx.state = "IDLE"
+                return self._reply(
+                    ctx,
+                    "QUERY_BILLS_DUE",
+                    f"Your {b['biller_name']} ending {b['account_last4']} is already marked as paid for this cycle.",
+                    is_sample,
+                )
+            filtered = [b for b in unpaid_bills if b["biller_key"].lower() == parsed.biller_query]
 
         if parsed.time_window == "today":
             filtered = [b for b in filtered if date.fromisoformat(b["due_date"]) == today]
@@ -314,7 +405,7 @@ class VoiceStateMachine:
         if not filtered:
             ctx.active_entity_type = None
             ctx.active_entity_id = None
-            return self._reply(ctx, "QUERY_BILLS_DUE", "You have no bills due in that period.", is_sample)
+            return self._reply(ctx, "QUERY_BILLS_DUE", "You have no unpaid bills due in that period.", is_sample)
 
         if len(filtered) == 1:
             b = filtered[0]
@@ -376,7 +467,7 @@ class VoiceStateMachine:
                 if parsed.item_query in l["item_name"].lower():
                     target_loan = l
                     break
-        else:
+        elif is_pure_anaphoric_pay(parsed.normalized_text):
             if ctx.active_entity_type == "bill" and ctx.active_entity_id:
                 target_bill = self.repo.get_bill_by_id(ctx.active_entity_id)
             elif ctx.active_entity_type == "loan_emi" and ctx.active_entity_id:
@@ -397,6 +488,13 @@ class VoiceStateMachine:
                             return self._reply(ctx, "INITIATE_PAY", spoken, is_sample)
 
         if target_bill:
+            if target_bill.get("status") == "PAID":
+                return self._reply(
+                    ctx,
+                    "INITIATE_PAY",
+                    f"{target_bill['biller_name']} is already marked as paid for this cycle.",
+                    is_sample,
+                )
             if target_bill["bill_type"] == "CREDIT_CARD" and target_bill["total_due"] != target_bill["min_due"]:
                 ctx.state = "SELECTING_PAY_AMOUNT"
                 ctx.pending_bill_for_amount = target_bill
@@ -421,6 +519,13 @@ class VoiceStateMachine:
             )
 
         if target_loan:
+            if target_loan.get("status") == "PAID":
+                return self._reply(
+                    ctx,
+                    "INITIATE_PAY",
+                    f"{target_loan['lender_name']} ({target_loan['item_name']}) is already marked as paid for this cycle.",
+                    is_sample,
+                )
             return self._enter_confirm_payment(
                 ctx,
                 entity_type="loan_emi",
@@ -437,7 +542,7 @@ class VoiceStateMachine:
         return self._reply(
             ctx,
             "INITIATE_PAY",
-            "Which bill would you like to pay? Please say the biller name like HDFC, SBI, BESCOM, or Bajaj.",
+            "Which bill would you like to pay? Please say the biller or item name like HDFC, SBI, BESCOM, TV, Fridge, or Bajaj.",
             is_sample,
         )
 
@@ -481,6 +586,7 @@ class VoiceStateMachine:
         is_sample: bool,
     ) -> TurnResponse:
         token = str(uuid.uuid4())
+        now_epoch = time.time()
         ctx.state = "CONFIRMING_PAYMENT"
         ctx.pending_payment = PendingPayment(
             entity_type=entity_type,
@@ -491,13 +597,13 @@ class VoiceStateMachine:
             amount=amount,
             amount_type=amount_type,
             due_date=due_date,
-            created_at_epoch=time.time(),
+            created_at_epoch=now_epoch,
             idempotency_token=token,
         )
         amt_spoken = amount_to_spoken_words(amount, ctx.lang)
         spoken = (
             f"Please confirm: {amount_type.lower().replace('_', ' ')} payment of {amt_spoken} "
-            f"to {biller_name} due on {due_date}. Say 'Confirm pay', tap the Confirm Payment button, "
+            f"to {biller_name} due on {due_date}. Say 'Confirm pay', tap Confirm Payment, "
             f"say 'Ask my son', or say 'Cancel'."
         )
         return self._reply(
@@ -507,6 +613,7 @@ class VoiceStateMachine:
             is_sample,
             requires_confirm_twin=True,
             confirm_token=token,
+            confirm_expires_at=now_epoch + CONFIRMATION_TTL_SECONDS,
         )
 
     def _handle_confirm_pay(self, ctx: SessionContext, is_sample: bool) -> TurnResponse:
@@ -567,12 +674,17 @@ class VoiceStateMachine:
 
         handoff_payload = {
             "idempotency_token": record["idempotency_token"],
+            "entity_type": pending.entity_type,
+            "entity_id": pending.entity_id,
             "biller_name": pending.biller_name,
+            "account_last4": pending.account_last4,
             "amount": pending.amount,
             "amount_type": pending.amount_type,
+            "payee_vpa": DEMO_TEST_VPA,
             "upi_uri": upi_uri,
-            "mode_notice": "Demo Payment Handoff (Test Payee VPA). Production routes through Bharat Connect (BBPS) Agent Institution Bill Payment API.",
-            "ios_notice": "On iOS, generic upi:// links may not open your preferred UPI app; use WhatsApp family handoff or Bharat Connect in production.",
+            "upi_qr_svg": build_upi_qr_svg(upi_uri),
+            "mode_notice": "Scan this UPI QR on your phone, or tap Open UPI App on mobile. Production routes through Bharat Connect (BBPS).",
+            "ios_notice": "Enter your UPI PIN only inside your trusted UPI app.",
         }
         pending.confirmed = True
         pending.handoff_payload = handoff_payload
@@ -580,29 +692,79 @@ class VoiceStateMachine:
 
         amt_spoken = amount_to_spoken_words(pending.amount, ctx.lang)
         spoken = (
-            f"Confirmed. Demo payment handoff ready for {pending.biller_name}, {amt_spoken}. "
-            f"Enter your UPI PIN in your payment app to finish."
+            f"Confirmed. Payment QR and UPI handoff ready for {pending.biller_name}, {amt_spoken}. "
+            f"Scan the QR code with your UPI app or tap Open UPI App on mobile."
         )
         return self._reply(ctx, "CONFIRM_PAY", spoken, is_sample, handoff=handoff_payload)
 
-    def _handle_family_handoff(self, ctx: SessionContext, is_sample: bool) -> TurnResponse:
-        summary = "Please help me review and pay my upcoming bill on SpeakOut!."
+    def _handle_family_handoff(
+        self,
+        ctx: SessionContext,
+        bills: list[dict[str, Any]],
+        card_emis: list[dict[str, Any]],
+        loan_emis: list[dict[str, Any]],
+        is_sample: bool,
+    ) -> TurnResponse:
+        summary = ""
         if ctx.pending_payment:
             p = ctx.pending_payment
-            summary = f"Please help verify/pay my {p.biller_name} bill ({p.amount_type}) of Rs.{p.amount}, due {p.due_date}."
+            summary = (
+                f"SpeakOut! Family Check: Please help verify and pay my {p.biller_name} "
+                f"(ending {p.account_last4}, {p.amount_type.replace('_', ' ').title()}) "
+                f"for Rs.{p.amount:,}, due on {p.due_date}."
+            )
         elif ctx.active_entity_type == "bill" and ctx.active_entity_id:
             b = self.repo.get_bill_by_id(ctx.active_entity_id)
             if b:
-                summary = f"Please help verify/pay my {b['biller_name']} bill of Rs.{b['total_due']}, due {b['due_date']}."
+                summary = (
+                    f"SpeakOut! Family Check: Please help verify and pay my {b['biller_name']} "
+                    f"(ending {b['account_last4']}) for Rs.{b['total_due']:,}, due on {b['due_date']}."
+                )
+        elif ctx.active_entity_type == "loan_emi" and ctx.active_entity_id:
+            loan = self.repo.get_loan_emi_by_id(ctx.active_entity_id)
+            if loan:
+                summary = (
+                    f"SpeakOut! Family Check: Please help review my {loan['item_name']} loan EMI "
+                    f"with {loan['lender_name']} for Rs.{loan['monthly_amount']:,}/month "
+                    f"({loan['remaining_months']} months left), due on {loan['due_date']}."
+                )
+        elif ctx.active_entity_type == "card_emi" and ctx.active_entity_id:
+            for e in card_emis:
+                if e["id"] == ctx.active_entity_id:
+                    summary = (
+                        f"SpeakOut! Family Check: Please help review my {e['merchant_name']} EMI "
+                        f"(Rs.{e['monthly_amount']:,}/month inside {e['biller_name']} total Rs.{e['card_total_due']:,}), "
+                        f"due on {e['due_date']}."
+                    )
+                    break
+
+        if not summary:
+            unpaid_bills = [b for b in bills if b.get("status", "UNPAID") != "PAID"]
+            unpaid_loans = [l for l in loan_emis if l.get("status", "UNPAID") != "PAID"]
+            total_due = sum(int(b["total_due"]) for b in unpaid_bills) + sum(
+                int(l["monthly_amount"]) for l in unpaid_loans
+            )
+            if unpaid_bills:
+                urgent = unpaid_bills[0]
+                summary = (
+                    f"SpeakOut! Family Check: Next due is {urgent['biller_name']} "
+                    f"(ending {urgent['account_last4']}) for Rs.{urgent['total_due']:,} on {urgent['due_date']}. "
+                    f"Total unpaid cycle due across {len(unpaid_bills)} bills and {len(unpaid_loans)} loan EMI is Rs.{total_due:,}."
+                )
+            else:
+                summary = "SpeakOut! Family Check: All current bills are marked paid. No pending payments right now."
 
         wa_url = f"https://wa.me/?text={urllib.parse.quote(summary)}"
         ctx.state = "FAMILY_HANDOFF"
+        ctx.last_whatsapp_url = wa_url
+        ctx.last_whatsapp_summary = summary
         return self._reply(
             ctx,
             "ASK_FAMILY",
-            "Ready to share with your family on WhatsApp. Tap the WhatsApp button to send the bill summary.",
+            "Ready to share with your family on WhatsApp. Tap Share on WhatsApp to send the exact bill details.",
             is_sample,
             whatsapp_url=wa_url,
+            whatsapp_summary=summary,
         )
 
     def _handle_print_statement(self, ctx: SessionContext, parsed: Any, is_sample: bool) -> TurnResponse:
@@ -643,6 +805,7 @@ class VoiceStateMachine:
 
         stmt = matched[0]
         ctx.state = "IDLE"
+        ctx.last_statement_id = stmt["id"]
         spoken = (
             f"Your 22-point large-print PDF for {stmt['biller_name']} ({stmt['period_label']}) is ready. "
             f"Tap Download Large-Print PDF to print or share with a local print shop."
@@ -658,12 +821,17 @@ class VoiceStateMachine:
         show_fallback_cards: bool = False,
         requires_confirm_twin: bool = False,
         confirm_token: str | None = None,
+        confirm_expires_at: float | None = None,
         handoff: dict[str, Any] | None = None,
         whatsapp_url: str | None = None,
+        whatsapp_summary: str | None = None,
         statement_id: int | None = None,
         open_file_picker: bool = False,
+        preserve_ui: bool = False,
+        switched_lang: str | None = None,
     ) -> TurnResponse:
-        ctx.last_spoken = spoken_text
+        if intent != "REPEAT":
+            ctx.last_spoken = spoken_text
         return TurnResponse(
             state=ctx.state,
             intent=intent,
@@ -673,9 +841,13 @@ class VoiceStateMachine:
             show_fallback_cards=show_fallback_cards,
             requires_confirm_twin=requires_confirm_twin,
             confirm_token=confirm_token,
+            confirm_expires_at=confirm_expires_at,
             handoff=handoff,
             whatsapp_url=whatsapp_url,
+            whatsapp_summary=whatsapp_summary,
             statement_id=statement_id,
             open_file_picker=open_file_picker,
+            preserve_ui=preserve_ui,
+            switched_lang=switched_lang,
             is_sample_data=is_sample,
         )

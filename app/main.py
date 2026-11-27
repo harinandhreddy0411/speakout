@@ -1,14 +1,16 @@
 import os
 from dataclasses import asdict
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.db import LedgerRepository, ist_now
+from app.db import LedgerRepository, ist_now, ist_today
 from app.pdf_service import (
     PdfValidationError,
     generate_large_print_pdf,
@@ -25,16 +27,85 @@ STATIC_DIR = BASE_DIR / "static"
 repo = LedgerRepository()
 fsm = VoiceStateMachine(repo)
 
-app = FastAPI(title="SpeakOut! Voice Financial Companion", version="1.0.0")
+app = FastAPI(title="SpeakOut! Voice Financial Companion", version="1.3.0")
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+SARVAM_LANG_MAP: dict[str, str] = {
+    "en": "en-IN",
+    "hi": "hi-IN",
+    "te": "te-IN",
+}
+
+BBPS_SANDBOX_CATALOG: dict[str, dict[str, Any]] = {
+    "icici": {
+        "biller_name": "ICICI Amazon Pay Credit Card",
+        "bill_type": "CREDIT_CARD",
+        "category": "CREDIT_CARD",
+        "total_due": 8940,
+        "min_due": 895,
+        "days_until_due": 5,
+    },
+    "axis": {
+        "biller_name": "Axis Bank ACE Credit Card",
+        "bill_type": "CREDIT_CARD",
+        "category": "CREDIT_CARD",
+        "total_due": 5280,
+        "min_due": 530,
+        "days_until_due": 7,
+    },
+    "kotak": {
+        "biller_name": "Kotak League Platinum Card",
+        "bill_type": "CREDIT_CARD",
+        "category": "CREDIT_CARD",
+        "total_due": 4360,
+        "min_due": 440,
+        "days_until_due": 6,
+    },
+    "tatacapital": {
+        "biller_name": "Tata Capital",
+        "item_name": "Tata Capital Home Appliance Loan",
+        "bill_type": "LOAN",
+        "category": "LOAN",
+        "total_due": 2450,
+        "min_due": 2450,
+        "total_months": 12,
+        "paid_months": 7,
+        "days_until_due": 5,
+    },
+    "tatapower": {
+        "biller_name": "Tata Power Electricity",
+        "bill_type": "UTILITY",
+        "category": "UTILITY",
+        "total_due": 3420,
+        "min_due": 3420,
+        "days_until_due": 3,
+    },
+    "airtel": {
+        "biller_name": "Airtel Postpaid Mobile",
+        "bill_type": "UTILITY",
+        "category": "UTILITY",
+        "total_due": 1199,
+        "min_due": 1199,
+        "days_until_due": 4,
+    },
+    "jio": {
+        "biller_name": "JioFiber Broadband",
+        "bill_type": "UTILITY",
+        "category": "UTILITY",
+        "total_due": 999,
+        "min_due": 999,
+        "days_until_due": 6,
+    },
+}
 
 
 class VoiceTurnRequest(BaseModel):
     session_id: str = Field(default="default-session", min_length=1, max_length=128)
     text: str = Field(min_length=1, max_length=1000)
     lang: str = Field(default="en", pattern="^(en|hi|te)$")
+    alternatives: list[str] = Field(default_factory=list, max_length=5)
 
 
 class TapConfirmRequest(BaseModel):
@@ -42,14 +113,81 @@ class TapConfirmRequest(BaseModel):
     confirm_token: str = Field(min_length=8, max_length=128)
 
 
+class CompleteDemoPaymentRequest(BaseModel):
+    session_id: str = Field(default="default-session", min_length=1, max_length=128)
+    entity_type: str = Field(pattern="^(bill|loan_emi)$")
+    entity_id: int = Field(ge=1)
+
+
+class DismissHandoffRequest(BaseModel):
+    session_id: str = Field(default="default-session", min_length=1, max_length=128)
+
+
 class ScamCheckRequest(BaseModel):
     text: str = Field(min_length=3, max_length=2000)
     sender_header: str = Field(default="", max_length=64)
 
 
+class BbpsFetchRequest(BaseModel):
+    biller_key: str = Field(min_length=2, max_length=32)
+    mobile_number: str = Field(pattern=r"^[6-9]\d{9}$")
+    identifier_last4: str = Field(pattern=r"^\d{4}$")
+
+
 class TtsRequest(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
     lang: str = Field(default="en", pattern="^(en|hi|te)$")
+
+
+def _build_ledger_payload() -> dict[str, Any]:
+    bills = repo.get_bills()
+    card_emis = repo.get_card_emis()
+    loan_emis = repo.get_loan_emis()
+    statements = repo.get_statements()
+
+    unpaid_bills = [b for b in bills if b.get("status", "UNPAID") != "PAID"]
+    unpaid_loans = [l for l in loan_emis if l.get("status", "UNPAID") != "PAID"]
+
+    unpaid_bills_total = sum(int(b["total_due"]) for b in unpaid_bills)
+    unpaid_loans_total = sum(int(l["monthly_amount"]) for l in unpaid_loans)
+    total_cycle_due = unpaid_bills_total + unpaid_loans_total
+
+    due_dates = [b["due_date"] for b in unpaid_bills] + [l["due_date"] for l in unpaid_loans]
+    next_due_date = min(due_dates) if due_dates else None
+
+    parts: list[str] = []
+    if unpaid_bills:
+        parts.append(f"{len(unpaid_bills)} unpaid bill{'s' if len(unpaid_bills) != 1 else ''} (₹{unpaid_bills_total:,})")
+    if unpaid_loans:
+        parts.append(f"{len(unpaid_loans)} standalone loan EMI{'s' if len(unpaid_loans) != 1 else ''} (₹{unpaid_loans_total:,})")
+    if card_emis:
+        parts.append(f"{len(card_emis)} card EMI{'s' if len(card_emis) != 1 else ''} already included in card bills")
+    breakdown_text = " + ".join(parts[:2])
+    if len(parts) == 3:
+        breakdown_text = f"{breakdown_text} • {parts[2]}" if breakdown_text else parts[2]
+    if not breakdown_text:
+        breakdown_text = "All bills and loan EMIs are settled for this cycle"
+
+    return {
+        "is_sample_data": repo.has_only_sample_data(),
+        "summary": {
+            "total_cycle_due": total_cycle_due,
+            "unpaid_bills_total": unpaid_bills_total,
+            "unpaid_loans_total": unpaid_loans_total,
+            "unpaid_bill_count": len(unpaid_bills),
+            "bill_count": len(bills),
+            "unpaid_loan_count": len(unpaid_loans),
+            "card_emi_count": len(card_emis),
+            "emi_count": len(card_emis) + len(loan_emis),
+            "statement_count": len(statements),
+            "next_due_date": next_due_date,
+            "breakdown_text": breakdown_text,
+        },
+        "bills": bills,
+        "card_emis": card_emis,
+        "loan_emis": loan_emis,
+        "statements": statements,
+    }
 
 
 @app.get("/")
@@ -62,42 +200,168 @@ def serve_index() -> Any:
 
 @app.get("/health")
 def health_check() -> dict[str, Any]:
+    sarvam_enabled = bool(os.getenv("SARVAM_API_KEY"))
     return {
         "status": "ok",
         "timezone": "Asia/Kolkata",
         "ist_time": ist_now().isoformat(),
         "supported_languages": ["en", "hi", "te"],
         "is_sample_data": repo.has_only_sample_data(),
+        "sarvam_stt_enabled": sarvam_enabled,
         "dependencies": {
-            "stt_default": "Browser Web Speech API (en-IN / hi-IN / te-IN)",
-            "stt_optional_whisper": "Disabled (optional compose profile)",
-            "tts_primary": "edge-tts (3s timeout -> browser speechSynthesis fallback)",
-            "sarvam_api": "Key not set — running in zero-key local/browser mode"
-            if not os.getenv("SARVAM_API_KEY")
-            else "Configured",
+            "stt_default": "Sarvam AI Saarika (configured)"
+            if sarvam_enabled
+            else "Browser Web Speech API (en-IN / hi-IN / te-IN) + 5-Alt Domain Reranker",
+            "tts_primary": "edge-tts (6s timeout + cache -> locked female browser fallback)",
+            "bbps_mode": "Bharat Connect (BBPS) Local Sandbox (production connects via licensed COU)",
+            "sarvam_api": "Configured"
+            if sarvam_enabled
+            else "Key not set — running in zero-key local/browser mode",
         },
     }
 
 
+@app.post("/api/stt")
+async def transcribe_audio(
+    audio: UploadFile = File(...),
+    lang: str = Form(default="en"),
+) -> dict[str, Any]:
+    api_key = os.getenv("SARVAM_API_KEY")
+    if not api_key:
+        raise HTTPException(
+            status_code=501,
+            detail="SARVAM_API_KEY not configured. Use browser Web Speech API in zero-key mode.",
+        )
+
+    audio_bytes = await audio.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Empty audio recording.")
+
+    lang_code = SARVAM_LANG_MAP.get(lang, "en-IN")
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.post(
+                "https://api.sarvam.ai/speech-to-text",
+                headers={"api-subscription-key": api_key},
+                files={"file": (audio.filename or "recording.webm", audio_bytes, audio.content_type or "audio/webm")},
+                data={"language_code": lang_code, "model": "saarika:v2"},
+            )
+        if resp.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"Sarvam STT error ({resp.status_code}).")
+        payload = resp.json()
+        return {"provider": "sarvam-saarika", "transcript": payload.get("transcript", "").strip()}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Sarvam STT unavailable: {type(exc).__name__}")
+
+
 @app.get("/api/ledger")
 def get_ledger() -> dict[str, Any]:
+    return _build_ledger_payload()
+
+
+@app.get("/api/bbps/billers")
+def list_bbps_billers() -> dict[str, Any]:
+    items = [
+        {
+            "biller_key": key,
+            "biller_name": cfg.get("item_name") or cfg["biller_name"],
+            "category": cfg["category"],
+            "bill_type": cfg["bill_type"],
+        }
+        for key, cfg in BBPS_SANDBOX_CATALOG.items()
+    ]
     return {
-        "is_sample_data": repo.has_only_sample_data(),
-        "bills": repo.get_bills(),
-        "card_emis": repo.get_card_emis(),
-        "loan_emis": repo.get_loan_emis(),
-        "statements": repo.get_statements(),
+        "mode": "BBPS_SANDBOX",
+        "notice": "Bharat Connect (BBPS) Sandbox Simulation. Production connects through an RBI/NPCI-licensed COU as an Agent Institution.",
+        "billers": items,
+    }
+
+
+@app.post("/api/bbps/fetch-bill")
+def fetch_bbps_bill(payload: BbpsFetchRequest) -> dict[str, Any]:
+    key = payload.biller_key.strip().lower()
+    if key not in BBPS_SANDBOX_CATALOG:
+        raise HTTPException(status_code=404, detail=f"Biller '{key}' is not available in the Bharat Connect sandbox.")
+
+    cfg = BBPS_SANDBOX_CATALOG[key]
+    due_date = (ist_today() + timedelta(days=cfg["days_until_due"])).isoformat()
+
+    if cfg["bill_type"] == "LOAN":
+        saved_loan = repo.upsert_bbps_loan(
+            lender_name=cfg["biller_name"],
+            item_name=cfg["item_name"],
+            monthly_amount=cfg["total_due"],
+            total_months=cfg["total_months"],
+            paid_months=cfg["paid_months"],
+            due_date=due_date,
+            account_last4=payload.identifier_last4,
+        )
+        return {
+            "mode": "BBPS_SANDBOX",
+            "entity_kind": "loan_emi",
+            "bill": {
+                "id": saved_loan["id"],
+                "biller_key": key,
+                "biller_name": f"{saved_loan['lender_name']} — {saved_loan['item_name']}",
+                "bill_type": "LOAN",
+                "account_last4": payload.identifier_last4,
+                "total_due": saved_loan["monthly_amount"],
+                "due_date": saved_loan["due_date"],
+            },
+            "loan": saved_loan,
+            "spoken_confirmation": (
+                f"Linked {saved_loan['item_name']} with {saved_loan['lender_name']} ending {payload.identifier_last4}. "
+                f"Monthly EMI is {saved_loan['monthly_amount']} rupees with {saved_loan['remaining_months']} months left, "
+                f"next due on {saved_loan['due_date']}."
+            ),
+            "notice": "Demo Bharat Connect (BBPS) Loan EMI Fetch using mobile number and last 4 digits.",
+        }
+
+    saved = repo.upsert_bbps_bill(
+        biller_name=cfg["biller_name"],
+        biller_key=key,
+        bill_type=cfg["bill_type"],
+        account_last4=payload.identifier_last4,
+        total_due=cfg["total_due"],
+        min_due=cfg["min_due"],
+        due_date=due_date,
+    )
+    fsm.invalidate_pending_for_bill(saved["id"])
+
+    return {
+        "mode": "BBPS_SANDBOX",
+        "entity_kind": "bill",
+        "bill": saved,
+        "spoken_confirmation": (
+            f"Linked {saved['biller_name']} ending {saved['account_last4']}. "
+            f"Total due is {saved['total_due']} rupees, due on {saved['due_date']}. "
+            f"You can now ask about it or pay it by voice."
+        ),
+        "notice": "Demo Bharat Connect (BBPS) Bill Fetch using mobile number and last 4 digits.",
     }
 
 
 @app.post("/api/voice/turn")
 def voice_turn(payload: VoiceTurnRequest) -> dict[str, Any]:
+    ctx = fsm.get_session(payload.session_id)
+    best_text = fsm.engine.choose_best_transcript(
+        primary_text=payload.text,
+        alternatives=payload.alternatives,
+        current_state=ctx.state,
+        bills=repo.get_bills(),
+        card_emis=repo.get_card_emis(),
+        loan_emis=repo.get_loan_emis(),
+    )
     result = fsm.handle_turn(
         session_id=payload.session_id,
-        raw_text=payload.text,
+        raw_text=best_text,
         requested_lang=payload.lang,
     )
-    return asdict(result)
+    out = asdict(result)
+    out["resolved_transcript"] = best_text
+    return out
 
 
 @app.post("/api/payment/confirm-tap")
@@ -107,6 +371,32 @@ def confirm_payment_tap(payload: TapConfirmRequest) -> dict[str, Any]:
         token=payload.confirm_token,
     )
     return asdict(result)
+
+
+@app.post("/api/payment/complete-demo")
+def complete_demo_payment(payload: CompleteDemoPaymentRequest) -> dict[str, Any]:
+    updated = repo.mark_entity_paid(payload.entity_type, payload.entity_id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Bill or loan not found.")
+    fsm.clear_session_handoff(payload.session_id)
+    ledger = _build_ledger_payload()
+    label = updated.get("biller_name") or f"{updated.get('lender_name')} ({updated.get('item_name')})"
+    return {
+        "status": "PAID",
+        "entity_type": payload.entity_type,
+        "entity_id": payload.entity_id,
+        "spoken_confirmation": (
+            f"Marked {label} as paid in demo ledger. "
+            f"Your remaining cycle due is now {ledger['summary']['total_cycle_due']} rupees."
+        ),
+        "ledger": ledger,
+    }
+
+
+@app.post("/api/session/dismiss-handoff")
+def dismiss_handoff(payload: DismissHandoffRequest) -> dict[str, str]:
+    fsm.clear_session_handoff(payload.session_id)
+    return {"status": "cleared"}
 
 
 @app.post("/api/scam/check")
@@ -158,4 +448,4 @@ def download_large_print_pdf(statement_id: int) -> Response:
 
 @app.post("/api/tts")
 async def text_to_speech(payload: TtsRequest) -> dict[str, Any]:
-    return await synthesize_speech(payload.text, payload.lang, timeout_sec=3.0)
+    return await synthesize_speech(payload.text, payload.lang, timeout_sec=6.0)
