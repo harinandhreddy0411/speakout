@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpeakOut! Voice Bill &amp; EMI Companion</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="startSplash" class="splash-overlay" role="dialog" aria-modal="true" aria-label="Start SpeakOut">
+    <div class="splash-card">
+      <h1 class="splash-title">SpeakOut!</h1>
+      <p class="splash-subtitle">Voice-First Bill, EMI &amp; Scam Companion for Low-Vision Users</p>
+      <button id="startAppButton" class="primary-action-button splash-button" type="button">
+        TAP ANYWHERE TO START
+      </button>
+      <p class="splash-hint">Enables clear voice guidance and audio chimes</p>
+    </div>
+  </div>
+
+  <main class="app-shell">
+    <header class="top-bar">
+      <div class="brand-row">
+        <span class="brand-name">SpeakOut!</span>
+        <span id="sampleDataBadge" class="status-badge badge-warning">SAMPLE DATA</span>
+      </div>
+      <div id="dependencyStatusBar" class="dependency-bar" aria-live="polite">
+        Loading system status...
+      </div>
+      <div class="language-toggle" role="group" aria-label="Select spoken language">
+        <button class="lang-button active" data-lang="en" type="button">English</button>
+        <button class="lang-button" data-lang="hi" type="button">हिंदी / Hinglish</button>
+        <button class="lang-button" data-lang="te" type="button">తెలుగు / Tenglish</button>
+      </div>
+    </header>
+
+    <section id="httpWarningBanner" class="alert-banner hidden" role="alert">
+      Microphone requires HTTPS or localhost. Use the high-contrast tap cards or command box below.
+    </section>
+
+    <section class="response-stage" aria-live="assertive">
+      <div class="state-row">
+        <span id="fsmStatePill" class="state-pill">IDLE</span>
+        <span id="heardTranscript" class="heard-text"></span>
+      </div>
+      <p id="spokenOutput" class="spoken-output">
+        Tap the big yellow button below and ask about your bills or EMIs.
+      </p>
+    </section>
+
+    <section id="confirmTwinPanel" class="confirm-panel hidden" aria-label="Payment Confirmation">
+      <button id="confirmPayButton" class="confirm-twin-button" type="button">
+        CONFIRM PAYMENT
+      </button>
+      <div class="confirm-secondary-row">
+        <button id="confirmCancelButton" class="danger-button" type="button">CANCEL</button>
+        <button id="confirmFamilyButton" class="secondary-button" type="button">ASK MY SON</button>
+      </div>
+    </section>
+
+    <section id="handoffPanel" class="handoff-panel hidden" aria-label="Payment Handoff">
+      <h2 class="panel-heading">Demo Payment Handoff (Test Payee VPA)</h2>
+      <p id="handoffSummary" class="panel-text"></p>
+      <p id="handoffNotice" class="panel-note"></p>
+      <div class="handoff-actions">
+        <a id="upiLaunchLink" class="confirm-twin-button link-button" href="#">OPEN UPI APP (DEMO)</a>
+        <a id="whatsappShareLink" class="secondary-button link-button hidden" href="#" target="_blank" rel="noopener">
+          SHARE ON WHATSAPP
+        </a>
+      </div>
+    </section>
+
+    <section id="largePrintReadyPanel" class="handoff-panel hidden" aria-label="Large Print Statement">
+      <h2 class="panel-heading">22pt Large-Print Statement Ready</h2>
+      <a id="downloadLargePrintLink" class="confirm-twin-button link-button" href="#" target="_blank" rel="noopener">
+        DOWNLOAD LARGE-PRINT PDF
+      </a>
+    </section>
+
+    <section id="fallbackCardsPanel" class="fallback-panel hidden" aria-label="Quick Bill Cards">
+      <h2 class="panel-heading">Tap a Bill Directly</h2>
+      <div id="fallbackCardsList" class="fallback-cards-grid"></div>
+    </section>
+
+    <section class="voice-controls">
+      <button id="micButton" class="mic-button" type="button" aria-label="Tap to Speak">
+        TAP TO SPEAK
+      </button>
+      <div class="secondary-controls-row">
+        <button id="repeatButton" class="secondary-button" type="button">REPEAT</button>
+        <button id="askFamilyButton" class="secondary-button" type="button">ASK FAMILY</button>
+      </div>
+      <form id="textCommandForm" class="command-form">
+        <label for="textCommandInput" class="sr-only">Type or dictate with Wispr Flow</label>
+        <input
+          id="textCommandInput"
+          class="command-input"
+          type="text"
+          placeholder="Type or dictate here (e.g. Naa TV EMI enni months pending undi?)"
+          autocomplete="off"
+        />
+        <button class="secondary-button send-button" type="submit">SEND</button>
+      </form>
+    </section>
+
+    <details class="utility-drawer">
+      <summary class="drawer-summary">Check Suspicious Bill SMS (Scam Checker)</summary>
+      <div class="drawer-body">
+        <input id="smsSenderInput" class="command-input" type="text" placeholder="Optional Sender ID (e.g. VM-HDFCBK-S or 9876543210)" />
+        <textarea id="smsTextInput" class="command-textarea" rows="3" placeholder="Paste the bill SMS message here..."></textarea>
+        <button id="checkScamButton" class="primary-action-button" type="button">CHECK MESSAGE ALOUD</button>
+        <div id="scamResultBox" class="result-box hidden"></div>
+      </div>
+    </details>
+
+    <details id="pdfDrawer" class="utility-drawer">
+      <summary class="drawer-summary">Unlock Statement PDF &amp; 22pt Large-Print</summary>
+      <div class="drawer-body">
+        <p class="panel-note">
+          DPDP Zero-Retention Policy: PDFs are unlocked in memory only. Passwords and files are never saved or logged.
+        </p>
+        <input id="pdfFileInput" class="command-input" type="file" accept="application/pdf" />
+        <input id="pdfPasswordInput" class="command-input" type="password" placeholder="Statement PDF password (typed)" />
+        <div class="secondary-controls-row">
+          <button id="uploadPdfButton" class="primary-action-button" type="button">UNLOCK &amp; PARSE PDF</button>
+          <button id="loadSamplePdfButton" class="secondary-button" type="button">LOAD SAMPLE LOCKED PDF</button>
+        </div>
+        <div id="pdfResultBox" class="result-box hidden"></div>
+      </div>
+    </details>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

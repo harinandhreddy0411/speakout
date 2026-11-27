@@ -1,0 +1,363 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background-color: black;
+  color: white;
+  font-family: Arial, Helvetica, sans-serif;
+  line-height: 1.45;
+  min-height: 100vh;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+
+.hidden {
+  display: none !important;
+}
+
+.splash-overlay {
+  position: fixed;
+  inset: 0;
+  background-color: black;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 1000;
+}
+
+.splash-card {
+  width: 100%;
+  max-width: 560px;
+  border: 4px solid yellow;
+  padding: 28px;
+  text-align: center;
+}
+
+.splash-title {
+  font-size: 48px;
+  color: yellow;
+  margin-bottom: 12px;
+}
+
+.splash-subtitle {
+  font-size: 24px;
+  color: white;
+  margin-bottom: 28px;
+}
+
+.splash-button {
+  width: 100%;
+  min-height: 110px;
+  font-size: 30px;
+}
+
+.splash-hint {
+  margin-top: 16px;
+  font-size: 18px;
+  color: lightgray;
+}
+
+.app-shell {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.top-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-bottom: 2px solid dimgray;
+  padding-bottom: 12px;
+}
+
+.brand-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.brand-name {
+  font-size: 32px;
+  font-weight: bold;
+  color: yellow;
+}
+
+.status-badge {
+  font-size: 16px;
+  font-weight: bold;
+  padding: 6px 12px;
+  border: 2px solid yellow;
+}
+
+.badge-warning {
+  background-color: yellow;
+  color: black;
+}
+
+.dependency-bar {
+  font-size: 15px;
+  color: lightgray;
+}
+
+.language-toggle {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.lang-button {
+  min-height: 52px;
+  font-size: 18px;
+  font-weight: bold;
+  background-color: black;
+  color: white;
+  border: 2px solid white;
+  cursor: pointer;
+}
+
+.lang-button.active {
+  background-color: yellow;
+  color: black;
+  border-color: yellow;
+}
+
+.alert-banner {
+  background-color: darkred;
+  color: white;
+  border: 3px solid yellow;
+  padding: 14px;
+  font-size: 20px;
+  font-weight: bold;
+}
+
+.response-stage {
+  border: 3px solid yellow;
+  padding: 18px;
+  min-height: 160px;
+  background-color: black;
+}
+
+.state-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.state-pill {
+  background-color: white;
+  color: black;
+  font-size: 14px;
+  font-weight: bold;
+  padding: 4px 10px;
+}
+
+.heard-text {
+  font-size: 18px;
+  color: yellow;
+}
+
+.spoken-output {
+  font-size: 28px;
+  font-weight: bold;
+  color: white;
+}
+
+.voice-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mic-button {
+  width: 100%;
+  min-height: 140px;
+  font-size: 34px;
+  font-weight: bold;
+  background-color: yellow;
+  color: black;
+  border: 4px solid white;
+  cursor: pointer;
+}
+
+.mic-button.listening {
+  background-color: red;
+  color: white;
+  border-color: yellow;
+}
+
+.mic-button:disabled {
+  background-color: dimgray;
+  color: lightgray;
+  cursor: not-allowed;
+}
+
+.secondary-controls-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.primary-action-button,
+.secondary-button,
+.danger-button,
+.confirm-twin-button {
+  min-height: 68px;
+  font-size: 22px;
+  font-weight: bold;
+  padding: 12px 16px;
+  cursor: pointer;
+  text-align: center;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.primary-action-button,
+.confirm-twin-button {
+  background-color: yellow;
+  color: black;
+  border: 3px solid white;
+  width: 100%;
+}
+
+.secondary-button {
+  background-color: black;
+  color: white;
+  border: 3px solid white;
+}
+
+.danger-button {
+  background-color: crimson;
+  color: white;
+  border: 3px solid white;
+}
+
+.confirm-panel,
+.handoff-panel,
+.fallback-panel {
+  border: 3px solid white;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.confirm-secondary-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.panel-heading {
+  font-size: 24px;
+  color: yellow;
+}
+
+.panel-text {
+  font-size: 22px;
+  color: white;
+}
+
+.panel-note {
+  font-size: 16px;
+  color: lightgray;
+}
+
+.handoff-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fallback-cards-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fallback-card-button {
+  width: 100%;
+  min-height: 76px;
+  font-size: 22px;
+  font-weight: bold;
+  text-align: left;
+  padding: 14px;
+  background-color: black;
+  color: yellow;
+  border: 3px solid yellow;
+  cursor: pointer;
+}
+
+.command-form {
+  display: flex;
+  gap: 8px;
+}
+
+.command-input,
+.command-textarea {
+  width: 100%;
+  background-color: black;
+  color: white;
+  border: 2px solid white;
+  padding: 12px;
+  font-size: 20px;
+}
+
+.send-button {
+  min-width: 110px;
+}
+
+.utility-drawer {
+  border: 2px solid dimgray;
+  padding: 12px;
+}
+
+.drawer-summary {
+  font-size: 22px;
+  font-weight: bold;
+  color: yellow;
+  cursor: pointer;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+}
+
+.drawer-body {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.result-box {
+  border: 2px solid yellow;
+  padding: 12px;
+  font-size: 20px;
+  color: white;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 4px solid yellow;
+  outline-offset: 2px;
+}

@@ -1,0 +1,15 @@
+services:
+  speakout:
+    build: .
+    container_name: speakout-app
+    ports:
+      - "8000:8000"
+    environment:
+      - TZ=Asia/Kolkata
+      - SPEAKOUT_DB_PATH=/data/speakout_ledger.db
+    volumes:
+      - speakout_data:/data
+    restart: unless-stopped
+
+volumes:
+  speakout_data:
