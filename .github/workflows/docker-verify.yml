@@ -1,0 +1,30 @@
+name: Verify Zero-Key Docker Boot & Tests
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  docker-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and start with one command (zero secret keys)
+        run: docker compose up --build -d
+
+      - name: Verify /health endpoint in IST
+        run: |
+          curl --fail --silent --show-error \
+            --retry 10 --retry-delay 2 --retry-all-errors \
+            http://localhost:8000/health | grep -q '"timezone":"Asia/Kolkata"'
+          curl -s http://localhost:8000/health
+
+      - name: Run full pytest suite inside container
+        run: docker compose exec -T speakout pytest -v
+
+      - name: Tear down container
+        if: always()
+        run: docker compose down -v
