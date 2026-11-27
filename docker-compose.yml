@@ -1,6 +1,8 @@
 services:
   speakout:
-    build: .
+    build:
+      context: .
+      network: host
     container_name: speakout-app
     ports:
       - "8000:8000"
