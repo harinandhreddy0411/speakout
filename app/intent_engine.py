@@ -32,21 +32,35 @@ EXACT_CONFIRM_PATTERNS = [
 LANGUAGE_SWITCH_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
-            r"\b(?:switch|change|speak|talk)\s+(?:to|in)\s+telugu\b|\btelugu\s+(?:lo|mein)\s+(?:cheppu|matladu|bolo)\b|తెలుగులో\s*మాట్లాడు",
+            r"^\s*(?:telugu|తెలుగు)\s*$|"
+            r"\b(?:switch|change|speak|talk)\s+(?:to|in)\s+telugu\b|"
+            r"\bin\s+telugu\b|"
+            r"\btelugu\s+(?:lo|mein|me)\b|"
+            r"\btelugu\s+(?:cheppu|cheppandi|matladu|matladandi|bolo|please)\b|"
+            r"తెలుగులో|తెలుగు\s*(?:చెప్పు|చెప్పండి|మాట్లాడు|మాట్లాడండి)",
             re.IGNORECASE,
         ),
         "te",
     ),
     (
         re.compile(
-            r"\b(?:switch|change|speak|talk)\s+(?:to|in)\s+hindi\b|\bhindi\s+(?:mein|me)\s+(?:bolo|baat|batao)\b|हिंदी\s*में\s*बोलो",
+            r"^\s*(?:hindi|हिंदी|हिन्दी)\s*$|"
+            r"\b(?:switch|change|speak|talk)\s+(?:to|in)\s+hindi\b|"
+            r"\bin\s+hindi\b|"
+            r"\bhindi\s+(?:mein|me)\b|"
+            r"\bhindi\s+(?:bolo|baat|batao|please)\b|"
+            r"हिंदी\s*में|हिन्दी\s*में|हिंदी\s*(?:बोलो|बताओ)",
             re.IGNORECASE,
         ),
         "hi",
     ),
     (
         re.compile(
-            r"\b(?:switch|change|speak|talk)\s+(?:to|in)\s+english\b|\benglish\s+(?:mein|lo)\s+(?:bolo|cheppu)\b",
+            r"^\s*english\s*$|"
+            r"\b(?:switch|change|speak|talk)\s+(?:to|in)\s+english\b|"
+            r"\bin\s+english\b|"
+            r"\benglish\s+(?:mein|me|lo)\b|"
+            r"\benglish\s+(?:bolo|cheppu|matladu|please)\b",
             re.IGNORECASE,
         ),
         "en",
