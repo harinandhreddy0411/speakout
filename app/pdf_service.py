@@ -1,7 +1,8 @@
 import io
 import os
 import re
-from datetime import timedelta
+from datetime import date, timedelta
+from xml.sax.saxutils import escape as xml_escape
 from typing import Any
 
 import pdfplumber
@@ -58,6 +59,228 @@ def _parse_int_amount(raw: str) -> int:
     return int(round(float(digits)))
 
 
+_AMT = r"(?:Rs\.?|INR|₹)?[ \t]*([\d,]+(?:\.\d{1,2})?)"
+_MON = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*"
+_DATE = (
+    rf"(\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}[/-]\d{{1,2}}[/-]\d{{4}}|\d{{1,2}}[ -]{_MON}[ ,-]+\d{{4}})"
+)
+_MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], start=1)}
+
+TOTAL_RE = re.compile(
+    r"(?:Total\s+(?:Amount\s+)?Dues?|Total\s+Payment\s+Due|Total\s+Amount\s+Due|Total\s+Outstanding|Amount\s+Payable)[ \t]*[:\-]?[ \t]*" + _AMT,
+    re.IGNORECASE,
+)
+MIN_RE = re.compile(r"Min(?:imum)?\s+(?:Amount\s+)?Due[ \t]*[:\-]?[ \t]*" + _AMT, re.IGNORECASE)
+DUE_RE = re.compile(r"(?:Payment\s+)?Due\s+Date[ \t]*[:\-]?[ \t]*" + _DATE, re.IGNORECASE)
+STATEMENT_DATE_RE = re.compile(r"Statement\s+Date[ \t]*[:\-]?[ \t]*" + _DATE, re.IGNORECASE)
+PERIOD_MONTH_RE = re.compile(r"Statement\s+Period[ \t]*[:\-]?[ \t]*([A-Za-z]+\s+\d{4})", re.IGNORECASE)
+PERIOD_RANGE_RE = re.compile(
+    r"Statement\s+Period[ \t]*[:\-]?[ \t]*" + _DATE + r"\s*(?:to|-|–)\s*" + _DATE, re.IGNORECASE
+)
+CARD_RE = re.compile(
+    r"(?:Card\s*(?:No\.?|Number|Ending)|Credit\s+Card\s+No\.?)\s*[:\-]?\s*([Xx*\d \-]{4,28})", re.IGNORECASE
+)
+TXN_RE = re.compile(
+    rf"^{_DATE}\s*\|?\s*(.+?)\s*\|?\s*(?:Rs\.?|INR|₹)?\s*([\d,]+(?:\.\d{{1,2}})?)\s*(Dr|Cr)?\.?\s*$",
+    re.IGNORECASE,
+)
+TENURE_RE = re.compile(r"\(?\b(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b\)?", re.IGNORECASE)
+BILLER_LABEL_RE = re.compile(r"^\s*Biller\s*:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+
+# bank name as printed on a statement -> (display name, stable key)
+KNOWN_BANKS: list[tuple[str, str, str]] = [
+    ("hdfc bank", "HDFC Bank", "hdfc"),
+    ("icici bank", "ICICI Bank", "icici"),
+    ("sbi card", "SBI Card", "sbi"),
+    ("state bank of india", "State Bank of India", "sbi"),
+    ("axis bank", "Axis Bank", "axis"),
+    ("kotak", "Kotak Mahindra Bank", "kotak"),
+    ("bank of baroda", "Bank of Baroda", "bob"),
+    ("punjab national bank", "Punjab National Bank", "pnb"),
+    ("indusind", "IndusInd Bank", "indusind"),
+    ("yes bank", "YES Bank", "yes"),
+    ("idfc first", "IDFC FIRST Bank", "idfc"),
+    ("rbl bank", "RBL Bank", "rbl"),
+    ("federal bank", "Federal Bank", "federal"),
+    ("american express", "American Express", "amex"),
+    ("standard chartered", "Standard Chartered", "sc"),
+    ("hsbc", "HSBC", "hsbc"),
+]
+
+
+def _to_iso(raw: str) -> str | None:
+    """Indian statements write dates day-first.  Returns None if not a real date."""
+
+    raw = raw.strip().replace(",", " ")
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+            return date.fromisoformat(raw).isoformat()
+        m = re.fullmatch(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4})", raw)
+        if m:
+            return date(int(m.group(3)), int(m.group(2)), int(m.group(1))).isoformat()
+        m = re.fullmatch(rf"(\d{{1,2}})[ -]({_MON})[ -]+(\d{{4}})", raw, re.IGNORECASE)
+        if m:
+            return date(int(m.group(3)), _MONTHS[m.group(2)[:3].lower()], int(m.group(1))).isoformat()
+    except ValueError:
+        return None
+    return None
+
+
+def _unlock(pdf_bytes: bytes, password: str) -> io.BytesIO:
+    # Banks print the password in mixed conventions (upper case name, lower case
+    # name...).  Trying the typed value plus its upper/lower case form is a
+    # convenience for the one password the user typed, not guessing.
+    candidates = [password]
+    for variant in (password.upper(), password.lower()):
+        if variant not in candidates:
+            candidates.append(variant)
+
+    wrong_password = False
+    for candidate in candidates:
+        out = io.BytesIO()
+        try:
+            with pikepdf.open(io.BytesIO(pdf_bytes), password=candidate) as pdf:
+                pdf.save(out)
+            out.seek(0)
+            return out
+        except pikepdf.PasswordError:
+            wrong_password = True
+            continue
+        except pikepdf.PdfError:
+            raise PdfValidationError("Malformed or unreadable PDF file.", 400)
+        except Exception:
+            raise PdfValidationError("Unable to open PDF file.", 400)
+    if wrong_password:
+        raise PdfValidationError("Incorrect PDF password. Please check the password and try again.", 401)
+    raise PdfValidationError("Unable to open PDF file.", 400)
+
+
+def _extract_text(stream: io.BytesIO) -> str:
+    pages: list[str] = []
+    try:
+        with pdfplumber.open(stream) as pdf:
+            for page in pdf.pages:
+                text = page.extract_text() or ""
+                if text.strip():
+                    pages.append(text)
+    except Exception:
+        raise PdfValidationError("Failed to read text from unlocked PDF.", 400)
+    finally:
+        stream.close()
+    return "\n".join(pages).strip()
+
+
+def _header_row_fields(text: str) -> dict[str, Any]:
+    """Statements that print labels in one row and values in the row below:
+
+        Payment Due Date   Total Dues   Minimum Amount Due
+        02/12/2026         14,820.00    1,480.00
+    """
+
+    lines = [ln.strip() for ln in text.splitlines()]
+    for i, line in enumerate(lines[:-1]):
+        labels: list[tuple[int, str]] = []
+        for kind, pattern in (
+            ("due", r"(?:Payment\s+)?Due\s+Date"),
+            ("total", r"Total\s+(?:Amount\s+)?Dues?|Total\s+Amount\s+Due"),
+            ("min", r"Min(?:imum)?\s+(?:Amount\s+)?Due"),
+        ):
+            m = re.search(pattern, line, re.IGNORECASE)
+            if m:
+                labels.append((m.start(), kind))
+        if len(labels) < 2:
+            continue
+        values_line = next((ln for ln in lines[i + 1:i + 3] if ln), "")
+        tokens: list[tuple[str, str]] = []
+        for m in re.finditer(_DATE + r"|(?:Rs\.?|INR|₹)?\s*([\d,]+(?:\.\d{1,2})?)", values_line, re.IGNORECASE):
+            if m.group(1):
+                tokens.append(("date", m.group(1)))
+            elif m.group(2):
+                tokens.append(("amount", m.group(2)))
+        found: dict[str, Any] = {}
+        for _, kind in sorted(labels):
+            want = "date" if kind == "due" else "amount"
+            for idx, (tok_kind, value) in enumerate(tokens):
+                if tok_kind == want:
+                    found[kind] = value
+                    tokens.pop(idx)
+                    break
+        if found:
+            return found
+    return {}
+
+
+def _detect_biller(text: str) -> tuple[str, str] | None:
+    label = BILLER_LABEL_RE.search(text)
+    if label:
+        name = label.group(1).strip()
+        return name, re.sub(r"[^a-z0-9]", "", name.lower().split()[0]) or "bank"
+    head = text[:2500].lower()
+    for needle, display, key in KNOWN_BANKS:
+        if needle in head:
+            suffix = " Credit Card" if "credit card" in head else ""
+            return f"{display}{suffix}", key
+    return None
+
+
+def _parse_transactions(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+    transactions: list[dict[str, Any]] = []
+    emis: list[dict[str, Any]] = []
+    tenure_available = False
+
+    for raw_line in text.splitlines():
+        m = TXN_RE.match(raw_line.strip())
+        if not m:
+            continue
+        iso = _to_iso(m.group(1))
+        desc = m.group(2).strip(" |")
+        if not iso or not re.search(r"[A-Za-z]", desc):
+            continue
+        amount = _parse_int_amount(m.group(3))
+        is_credit = (m.group(4) or "").lower() == "cr"
+
+        if re.search(r"\bEMI\b", desc, re.IGNORECASE) and not is_credit:
+            tenure = TENURE_RE.search(desc)
+            merchant = TENURE_RE.sub("", desc)
+            merchant = re.sub(r"\bEMI\b|[-:()]+", " ", merchant, flags=re.IGNORECASE)
+            merchant = re.sub(r"\s+", " ", merchant).strip() or desc
+            paid = total = None
+            if tenure:
+                p, t = int(tenure.group(1)), int(tenure.group(2))
+                if 1 <= p <= t <= 120:
+                    paid, total = p, t
+            if paid is not None:
+                tenure_available = True
+                emis.append(
+                    {
+                        "merchant_name": merchant,
+                        "monthly_amount": amount,
+                        "paid_months": paid,
+                        "total_months": total,
+                        "remaining_months": max(0, total - paid),
+                    }
+                )
+                label = f"{merchant} EMI ({paid} of {total})"
+            else:
+                emis.append(
+                    {
+                        "merchant_name": merchant,
+                        "monthly_amount": amount,
+                        "paid_months": None,
+                        "total_months": None,
+                        "remaining_months": None,
+                    }
+                )
+                label = f"{merchant} EMI"
+            transactions.append({"date": iso, "description": label, "amount": amount})
+        else:
+            transactions.append(
+                {"date": iso, "description": desc + (" (credit)" if is_credit else ""), "amount": amount}
+            )
+    return transactions, emis, tenure_available
+
+
 def parse_uploaded_statement(
     pdf_bytes: bytes,
     password: str,
@@ -69,133 +292,70 @@ def parse_uploaded_statement(
     if len(pdf_bytes) > MAX_PDF_BYTES:
         raise PdfValidationError("PDF exceeds the 10 MB safety limit.", 413)
 
-    unlocked_stream = io.BytesIO()
-    try:
-        with pikepdf.open(io.BytesIO(pdf_bytes), password=password) as pdf:
-            pdf.save(unlocked_stream)
-    except pikepdf.PasswordError:
-        raise PdfValidationError("Incorrect PDF password. Please check the password and try again.", 401)
-    except pikepdf.PdfError:
-        raise PdfValidationError("Malformed or unreadable PDF file.", 400)
-    except Exception:
-        raise PdfValidationError("Unable to open PDF file.", 400)
-
-    unlocked_stream.seek(0)
-    extracted_pages: list[str] = []
-    try:
-        with pdfplumber.open(unlocked_stream) as pdf:
-            for page in pdf.pages:
-                text = page.extract_text() or ""
-                if text.strip():
-                    extracted_pages.append(text)
-    except Exception:
-        raise PdfValidationError("Failed to read text from unlocked PDF.", 400)
-    finally:
-        unlocked_stream.close()
-
-    full_text = "\n".join(extracted_pages).strip()
+    full_text = _extract_text(_unlock(pdf_bytes, password))
     if len(full_text) < 30:
         raise PdfValidationError(
             "Scanned or image-only PDF detected (no selectable text). SpeakOut cannot parse image-only statements without OCR.",
             422,
         )
 
-    biller_match = re.search(r"Biller\s*:\s*(.+)", full_text, re.IGNORECASE)
-    card_match = re.search(r"Card\s+Ending\s*:\s*(\d{4})", full_text, re.IGNORECASE)
-    period_match = re.search(r"Statement\s+Period\s*:\s*([A-Za-z]+\s+\d{4})", full_text, re.IGNORECASE)
-    total_match = re.search(r"Total\s+Amount\s+Due\s*:\s*(?:Rs\.?|INR|₹)?\s*([\d,]+(?:\.\d{1,2})?)", full_text, re.IGNORECASE)
-    min_match = re.search(r"Minimum\s+Amount\s+Due\s*:\s*(?:Rs\.?|INR|₹)?\s*([\d,]+(?:\.\d{1,2})?)", full_text, re.IGNORECASE)
-    due_match = re.search(r"Payment\s+Due\s+Date\s*:\s*(\d{4}-\d{2}-\d{2})", full_text, re.IGNORECASE)
+    layout = "labelled-fields"
+    total_match = TOTAL_RE.search(full_text)
+    min_match = MIN_RE.search(full_text)
+    total_raw = total_match.group(1) if total_match else None
+    min_raw = min_match.group(1) if min_match else None
+    due_match = DUE_RE.search(full_text)
+    due_raw = due_match.group(1) if due_match else None
 
-    if not (biller_match and period_match and total_match and due_match):
+    if not (total_raw and due_raw):
+        header_fields = _header_row_fields(full_text)
+        if header_fields:
+            layout = "header-row"
+            total_raw = total_raw or header_fields.get("total")
+            min_raw = min_raw or header_fields.get("min")
+            due_raw = due_raw or header_fields.get("due")
+
+    biller = _detect_biller(full_text)
+    due_date = _to_iso(due_raw) if due_raw else None
+
+    missing = []
+    if not biller:
+        missing.append("bank name")
+    if not total_raw:
+        missing.append("total amount due")
+    if not due_date:
+        missing.append("payment due date")
+    if missing:
         raise PdfValidationError(
-            "Unsupported statement layout. Supported format requires Biller, Statement Period, Total Amount Due, and Payment Due Date.",
+            "Unsupported statement layout: could not find the " + ", ".join(missing) + ". "
+            "SpeakOut reads statements that print these as labelled lines (for example 'Total Amount Due: Rs.14,820' "
+            "and 'Payment Due Date: 02/12/2026') or as a label row with values underneath. "
+            "Other bank layouts need a dedicated reader.",
             422,
         )
 
-    biller_name = biller_match.group(1).strip()
-    biller_key = biller_name.lower().split()[0]
-    account_last4 = card_match.group(1) if card_match else "0000"
-    period_label = period_match.group(1).strip()
-    total_due = _parse_int_amount(total_match.group(1))
-    min_due = _parse_int_amount(min_match.group(1)) if min_match else total_due
-    due_date = due_match.group(1).strip()
+    biller_name, biller_key = biller  # type: ignore[misc]
+    total_due = _parse_int_amount(total_raw)
+    min_due = _parse_int_amount(min_raw) if min_raw else total_due
 
-    parsed_emis: list[dict[str, Any]] = []
-    transactions: list[dict[str, Any]] = []
-    emi_tenure_available = False
+    card_match = CARD_RE.search(full_text)
+    last4 = re.search(r"(\d{4})\s*$", card_match.group(1).strip()) if card_match else None
+    account_last4 = last4.group(1) if last4 else "XXXX"
 
-    emi_with_tenure_re = re.compile(
-        r"(\d{4}-\d{2}-\d{2})\s*\|\s*(.+?)\s*EMI\s*\((\d+)\s+of\s+(\d+)\)\s*\|\s*(?:Rs\.?|INR|₹)?\s*([\d,]+)",
-        re.IGNORECASE,
-    )
-    emi_no_tenure_re = re.compile(
-        r"(\d{4}-\d{2}-\d{2})\s*\|\s*(.+?)\s*EMI\s*\|\s*(?:Rs\.?|INR|₹)?\s*([\d,]+)",
-        re.IGNORECASE,
-    )
-    generic_txn_re = re.compile(
-        r"(\d{4}-\d{2}-\d{2})\s*\|\s*(.+?)\s*\|\s*(?:Rs\.?|INR|₹)?\s*([\d,]+)",
-        re.IGNORECASE,
-    )
+    period_label = None
+    pm = PERIOD_MONTH_RE.search(full_text)
+    if pm:
+        period_label = pm.group(1).strip()
+    else:
+        rng = PERIOD_RANGE_RE.search(full_text)
+        sd = STATEMENT_DATE_RE.search(full_text)
+        anchor = _to_iso(rng.group(2)) if rng else (_to_iso(sd.group(1)) if sd else None)
+        if anchor:
+            period_label = date.fromisoformat(anchor).strftime("%B %Y")
+    if not period_label:
+        period_label = "Due " + date.fromisoformat(due_date).strftime("%B %Y")
 
-    for line in full_text.splitlines():
-        line = line.strip()
-        m_tenure = emi_with_tenure_re.search(line)
-        if m_tenure:
-            paid = int(m_tenure.group(3))
-            total_m = int(m_tenure.group(4))
-            amt = _parse_int_amount(m_tenure.group(5))
-            merchant = m_tenure.group(2).strip()
-            emi_tenure_available = True
-            parsed_emis.append(
-                {
-                    "merchant_name": merchant,
-                    "monthly_amount": amt,
-                    "paid_months": paid,
-                    "total_months": total_m,
-                    "remaining_months": max(0, total_m - paid),
-                }
-            )
-            transactions.append(
-                {
-                    "date": m_tenure.group(1),
-                    "description": f"{merchant} EMI ({paid} of {total_m})",
-                    "amount": amt,
-                }
-            )
-            continue
-
-        m_no_tenure = emi_no_tenure_re.search(line)
-        if m_no_tenure:
-            amt = _parse_int_amount(m_no_tenure.group(3))
-            merchant = m_no_tenure.group(2).strip()
-            parsed_emis.append(
-                {
-                    "merchant_name": merchant,
-                    "monthly_amount": amt,
-                    "paid_months": None,
-                    "total_months": None,
-                    "remaining_months": None,
-                }
-            )
-            transactions.append(
-                {
-                    "date": m_no_tenure.group(1),
-                    "description": f"{merchant} EMI",
-                    "amount": amt,
-                }
-            )
-            continue
-
-        m_txn = generic_txn_re.search(line)
-        if m_txn:
-            transactions.append(
-                {
-                    "date": m_txn.group(1),
-                    "description": m_txn.group(2).strip(),
-                    "amount": _parse_int_amount(m_txn.group(3)),
-                }
-            )
+    transactions, parsed_emis, emi_tenure_available = _parse_transactions(full_text)
 
     saved = repo.upsert_parsed_statement(
         biller_name=biller_name,
@@ -222,13 +382,49 @@ def parse_uploaded_statement(
         "emis_found": len(parsed_emis),
         "emi_tenure_available": emi_tenure_available,
         "transactions_found": len(transactions),
-        "retention_policy": "Zero file retention: PDF was unlocked and parsed in memory only; password was never logged or stored.",
+        "layout": layout,
+        "parse_note": (
+            f"Read {len(transactions)} transactions. Compare the amounts with your paper statement "
+            "before relying on them."
+        ),
+        "retention_policy": (
+            "The PDF file and password are processed in memory and never written to disk or logged. "
+            "The numbers read from it are kept only in your private session and deleted after "
+            f"{int(os.getenv('SPEAKOUT_SESSION_TTL_MIN', '120'))} minutes of inactivity, or immediately "
+            "if you tap Delete my data."
+        ),
     }
 
 
+def _fmt_short_date(iso: str) -> str:
+    try:
+        d = date.fromisoformat(iso)
+        return f"{d.day} {d.strftime('%b')}"
+    except (TypeError, ValueError):
+        return str(iso)
+
+
+def _fmt_long_date(iso: str) -> str:
+    try:
+        d = date.fromisoformat(iso)
+        return f"{d.day} {d.strftime('%b %Y')}"
+    except (TypeError, ValueError):
+        return str(iso)
+
+
+LARGE_PRINT_MIN_PT = 22
+
+
 def generate_large_print_pdf(statement: dict[str, Any]) -> bytes:
+    """Large-print statement.  Every character is at least 22pt."""
+
     reg_font, bold_font = _register_unicode_fonts()
     rupee = "₹" if reg_font == "SpeakOutSans" else "Rs."
+    pt = LARGE_PRINT_MIN_PT
+
+    def safe(value: Any) -> str:
+        # ReportLab paragraphs parse <tags> and &entities; statement text is untrusted.
+        return xml_escape(str(value))
 
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
@@ -240,42 +436,19 @@ def generate_large_print_pdf(statement: dict[str, Any]) -> bytes:
         bottomMargin=16 * mm,
     )
 
-    title_style = ParagraphStyle(
-        "LargeTitle",
-        fontName=bold_font,
-        fontSize=24,
-        leading=30,
-        textColor=colors.black,
-    )
-    body_style = ParagraphStyle(
-        "LargeBody",
-        fontName=reg_font,
-        fontSize=20,
-        leading=26,
-        textColor=colors.black,
-    )
-    cell_style = ParagraphStyle(
-        "LargeCell",
-        fontName=reg_font,
-        fontSize=16,
-        leading=20,
-        textColor=colors.black,
-    )
-    header_cell_style = ParagraphStyle(
-        "LargeHeaderCell",
-        fontName=bold_font,
-        fontSize=16,
-        leading=20,
-        textColor=colors.white,
-    )
+    title_style = ParagraphStyle("LargeTitle", fontName=bold_font, fontSize=pt + 6, leading=pt + 12, textColor=colors.black)
+    body_style = ParagraphStyle("LargeBody", fontName=reg_font, fontSize=pt, leading=pt + 6, textColor=colors.black)
+    cell_style = ParagraphStyle("LargeCell", fontName=reg_font, fontSize=pt, leading=pt + 5, textColor=colors.black)
+    header_cell_style = ParagraphStyle("LargeHeaderCell", fontName=bold_font, fontSize=pt, leading=pt + 5, textColor=colors.white)
 
     elements: list[Any] = [
-        Paragraph(f"SpeakOut! Large-Print Statement", title_style),
+        Paragraph("SpeakOut! Large-Print Statement", title_style),
         Spacer(1, 6 * mm),
-        Paragraph(f"Biller: {statement['biller_name']} (Ending {statement['account_last4']})", body_style),
-        Paragraph(f"Period: {statement['period_label']}", body_style),
-        Paragraph(f"Total Due: {rupee}{statement['total_due']:,} | Min Due: {rupee}{statement['min_due']:,}", body_style),
-        Paragraph(f"Due Date: {statement['due_date']}", body_style),
+        Paragraph(f"Biller: {safe(statement['biller_name'])} (Ending {safe(statement['account_last4'])})", body_style),
+        Paragraph(f"Period: {safe(statement['period_label'])}", body_style),
+        Paragraph(f"Total Due: {rupee}{int(statement['total_due']):,}", body_style),
+        Paragraph(f"Minimum Due: {rupee}{int(statement['min_due']):,}", body_style),
+        Paragraph(f"Due Date: {safe(_fmt_long_date(statement['due_date']))}", body_style),
         Spacer(1, 8 * mm),
     ]
 
@@ -289,13 +462,13 @@ def generate_large_print_pdf(statement: dict[str, Any]) -> bytes:
     for txn in statement.get("transactions", []):
         table_data.append(
             [
-                Paragraph(str(txn.get("date", "")), cell_style),
-                Paragraph(str(txn.get("description", "")), cell_style),
+                Paragraph(safe(_fmt_short_date(txn.get("date", ""))), cell_style),
+                Paragraph(safe(txn.get("description", "")), cell_style),
                 Paragraph(f"{rupee}{int(txn.get('amount', 0)):,}", cell_style),
             ]
         )
 
-    table = Table(table_data, colWidths=[34 * mm, 106 * mm, 36 * mm], repeatRows=1)
+    table = Table(table_data, colWidths=[34 * mm, 96 * mm, 48 * mm], repeatRows=1)
     table.setStyle(
         TableStyle(
             [

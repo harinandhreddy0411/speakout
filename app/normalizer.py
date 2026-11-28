@@ -1,9 +1,25 @@
 import re
+from datetime import date
+
+from app.numberwords import MULTIPLIERS, NUMBER_WORDS, parse_indian_number_words  # noqa: F401
 
 DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 TELUGU_RE = re.compile(r"[\u0C00-\u0C7F]")
 
 PHRASE_REPLACEMENTS: list[tuple[str, str]] = [
+    ("parso", " day after tomorrow "),
+    ("परसों", " day after tomorrow "),
+    ("agle hafte", " next week "),
+    ("अगले हफ्ते", " next week "),
+    ("వచ్చే వారం", " next week "),
+    ("pichle hafte", " last week "),
+    ("पिछले हफ्ते", " last week "),
+    ("గత వారం", " last week "),
+    ("is mahine", " this month "),
+    ("इस महीने", " this month "),
+    ("ee nela", " this month "),
+    ("ఈ నెల", " this month "),
+    ("kitna pay", " how much pay "),
     ("ఎన్ని నెలలు", " how many months "),
     ("कितने महीने", " how many months "),
     ("kitne mahine", " how many months "),
@@ -45,6 +61,47 @@ PHRASE_REPLACEMENTS: list[tuple[str, str]] = [
 ]
 
 TOKEN_REPLACEMENTS: dict[str, str] = {
+    "पहला": "first",
+    "पहली": "first",
+    "pehla": "first",
+    "pehli": "first",
+    "दूसरा": "second",
+    "दूसरी": "second",
+    "dusra": "second",
+    "dusri": "second",
+    "तीसरा": "third",
+    "तीसरी": "third",
+    "teesra": "third",
+    "మొదటిది": "first",
+    "మొదటి": "first",
+    "రెండవది": "second",
+    "రెండవ": "second",
+    "రెండో": "second",
+    "మూడవది": "third",
+    "మూడో": "third",
+    "कुल": "total",
+    "न्यूनतम": "minimum",
+    "కనీసం": "minimum",
+    "కనీస": "minimum",
+    "ఎంత": "how much",
+    "कितना": "how much",
+    "कितनी": "how much",
+    "kitna": "how much",
+    "kitni": "how much",
+    "enta": "how much",
+    "entha": "how much",
+    "ఎప్పుడు": "when",
+    "कब": "when",
+    "kab": "when",
+    "eppudu": "when",
+    "ఓటీపీ": "otp",
+    "ओटीपी": "otp",
+    "nahi": "not",
+    "nahin": "not",
+    "नहीं": "not",
+    "मत": "not",
+    "mat": "not",
+    "కాదు": "not",
     "నా": "my",
     "naa": "my",
     "मेरा": "my",
@@ -72,7 +129,6 @@ TOKEN_REPLACEMENTS: dict[str, str] = {
     "इएमआई": "emi",
     "పెండింగ్": "remaining",
     "బాకీ": "remaining",
-    "బಾಕీ": "remaining",
     "बचा": "remaining",
     "बचे": "remaining",
     "बाकी": "remaining",
@@ -160,7 +216,6 @@ TOKEN_REPLACEMENTS: dict[str, str] = {
     "बजाज": "bajaj",
     "బెస్కామ్": "bescom",
     "కరెంట్": "electricity",
-    "బిజிலి": "electricity",
     "बिजली": "electricity",
     "bijli": "electricity",
     "మొత్తం": "total",
@@ -173,35 +228,7 @@ TOKEN_REPLACEMENTS: dict[str, str] = {
     "కన్ఫార్మ్": "confirm",
     "कन्फर्म": "confirm",
     "कंफर्म": "confirm",
-    "కాదు": "no",
-    "नहीं": "no",
 }
-
-NUMBER_WORDS: dict[str, int] = {
-    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
-    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
-    "seventy": 70, "eighty": 80, "ninety": 90,
-    "ek": 1, "do": 2, "teen": 3, "char": 4, "paanch": 5, "panch": 5,
-    "chhe": 6, "saat": 7, "aath": 8, "nau": 9, "das": 10,
-    "bees": 20, "tees": 30, "chalis": 40, "pachas": 50, "saath": 60,
-    "sattar": 70, "assi": 80, "nabbe": 90,
-    "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पांच": 5, "छह": 6, "सात": 7,
-    "आठ": 8, "नौ": 9, "दस": 10, "पचास": 50,
-    "okati": 1, "rendu": 2, "moodu": 3, "nalugu": 4, "aidu": 5, "aaru": 6,
-    "edu": 7, "enimidi": 8, "tommidi": 9, "padi": 10, "yabhai": 50,
-    "ఒకటి": 1, "రెండు": 2, "మూడు": 3, "నాలుగు": 4, "ఐదు": 5, "ఆరు": 6,
-    "ఏడు": 7, "ఎనిమిది": 8, "తొమ్మిది": 9, "పది": 10, "యాభై": 50,
-}
-
-MULTIPLIERS: dict[str, int] = {
-    "hundred": 100, "sau": 100, "सौ": 100, "vanda": 100, "vandalu": 100, "వంద": 100, "వందలు": 100,
-    "thousand": 1000, "hazaar": 1000, "hazar": 1000, "हजार": 1000, "हज़ार": 1000,
-    "veyyi": 1000, "vela": 1000, "velu": 1000, "వెయ్యి": 1000, "వేల": 1000, "వేలు": 1000,
-    "lakh": 100000, "lakhs": 100000, "लाख": 100000, "laksha": 100000, "లక్ష": 100000, "లక్షలు": 100000,
-    "crore": 10000000, "करोड़": 10000000, "koti": 10000000, "కోటి": 10000000,
-}
-
 
 def detect_script_language(text: str, default_lang: str = "en") -> str:
     if TELUGU_RE.search(text):
@@ -212,6 +239,7 @@ def detect_script_language(text: str, default_lang: str = "en") -> str:
 
 
 def normalize_text(text: str) -> str:
+    text = re.sub(r"(?i)n['’]t\b", "nt", text)
     cleaned = text.strip().lower()
     cleaned = cleaned.replace("\u200c", "").replace("\u200d", "")
     for src, dst in PHRASE_REPLACEMENTS:
@@ -219,38 +247,6 @@ def normalize_text(text: str) -> str:
     cleaned = re.sub(r"[^\w\s\u0900-\u097F\u0C00-\u0C7F]", " ", cleaned)
     tokens = [TOKEN_REPLACEMENTS.get(tok, tok) for tok in cleaned.split()]
     return re.sub(r"\s+", " ", " ".join(tokens)).strip()
-
-
-def parse_indian_number_words(text: str) -> int | None:
-    tokens = re.findall(r"[\w\u0900-\u097F\u0C00-\u0C7F]+", text.lower())
-    total = 0
-    current = 0
-    matched_any = False
-
-    for tok in tokens:
-        if tok.isdigit():
-            current += int(tok)
-            matched_any = True
-        elif tok in NUMBER_WORDS:
-            current += NUMBER_WORDS[tok]
-            matched_any = True
-        elif tok in MULTIPLIERS:
-            mult = MULTIPLIERS[tok]
-            if current == 0:
-                current = 1
-            if mult >= 1000:
-                total += current * mult
-                current = 0
-            else:
-                current *= mult
-            matched_any = True
-        else:
-            if matched_any:
-                break
-
-    if not matched_any:
-        return None
-    return total + current
 
 
 def format_indian_digits(amount: int) -> str:
@@ -276,3 +272,30 @@ def amount_to_spoken_words(amount: int, lang: str = "en") -> str:
     if lang == "te":
         return f"{formatted} రూపాయలు"
     return f"{formatted} rupees"
+
+_MONTHS = {
+    "en": ["January", "February", "March", "April", "May", "June", "July",
+           "August", "September", "October", "November", "December"],
+    "hi": ["जनवरी", "फ़रवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई",
+           "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"],
+    "te": ["జనవరి", "ఫిబ్రవరి", "మార్చి", "ఏప్రిల్", "మే", "జూన్", "జులై",
+           "ఆగస్టు", "సెప్టెంబర్", "అక్టోబర్", "నవంబర్", "డిసెంబర్"],
+}
+
+
+def format_spoken_date(iso_date: str, lang: str = "en", today: date | None = None) -> str:
+    """'2026-12-02' -> '2 December' (year added only when it is not the current year).
+
+    Raw ISO strings are read out digit by digit by text-to-speech engines, which
+    is useless for an older listener.
+    """
+
+    try:
+        d = date.fromisoformat(iso_date)
+    except (TypeError, ValueError):
+        return str(iso_date)
+    months = _MONTHS.get(lang, _MONTHS["en"])
+    text = f"{d.day} {months[d.month - 1]}"
+    if today is not None and d.year != today.year:
+        text += f" {d.year}"
+    return text

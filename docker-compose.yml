@@ -6,7 +6,10 @@ services:
       - "8000:8000"
     environment:
       - TZ=Asia/Kolkata
-      - SPEAKOUT_DB_PATH=/data/speakout_ledger.db
+      - SPEAKOUT_DATA_DIR=/data
+      # Optional: your OWN test UPI id.  Without it the payment handoff carries Rs 1.00
+      # to a placeholder id and can never send a real bill amount to a stranger.
+      - SPEAKOUT_DEMO_VPA=${SPEAKOUT_DEMO_VPA:-}
     volumes:
       - speakout_data:/data
     restart: unless-stopped

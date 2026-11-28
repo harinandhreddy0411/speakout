@@ -391,7 +391,7 @@
       <div class="modal-header">
         <div>
           <h2 id="pdfModalTitle" class="modal-title">Statement PDF Vault</h2>
-          <p class="modal-subtitle">Unlock encrypted bank PDFs in RAM &amp; export 22pt large-print statements</p>
+          <p class="modal-subtitle">Unlock encrypted bank PDFs &amp; export 22pt large-print statements</p>
         </div>
         <button class="icon-close-btn" data-close-modal="pdfModalBackdrop" type="button" aria-label="Close">&times;</button>
       </div>
@@ -426,6 +426,8 @@
 
         <button id="unlockPdfButton" class="btn-primary" type="button">Unlock &amp; Register Statement</button>
         <button id="loadSampleLockedButton" class="btn-secondary" type="button">Test with Sample Locked HDFC PDF (HARI4821)</button>
+        <button id="deleteMyDataButton" class="btn-secondary" type="button">Delete my data now</button>
+        <p class="modal-subtitle">Your PDF and password are never written to disk. The numbers read from the statement stay in your private session only and are deleted after 2 hours of inactivity, or right now with the button above. Supported layouts: labelled lines such as &ldquo;Total Amount Due&rdquo; and &ldquo;Payment Due Date&rdquo;, or a label row with values underneath.</p>
 
         <div id="pdfStatusFeedback" class="result-panel hidden"></div>
       </div>

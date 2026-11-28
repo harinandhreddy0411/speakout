@@ -22,6 +22,10 @@ jobs:
             http://localhost:8000/health | grep -q '"timezone":"Asia/Kolkata"'
           curl -s http://localhost:8000/health
 
+      - name: Verify the main screen is served without any key
+        run: |
+          curl --fail --silent --show-error http://localhost:8000/ | grep -q "SpeakOut"
+
       - name: Run full pytest suite inside container
         run: docker compose exec -T speakout pytest -v
 

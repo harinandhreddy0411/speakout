@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import re
 from collections import OrderedDict
 from typing import Any
 
@@ -16,7 +17,7 @@ _AUDIO_CACHE: OrderedDict[tuple[str, str], str] = OrderedDict()
 
 
 async def _fetch_edge_audio(text: str, voice: str) -> bytes:
-    communicate = edge_tts.Communicate(text=text, voice=voice, rate="-6%")
+    communicate = edge_tts.Communicate(text=text, voice=voice, rate="-10%")
     chunks: list[bytes] = []
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
@@ -38,13 +39,30 @@ def _store_cached_audio(cache_key: tuple[str, str], audio_b64: str) -> None:
         _AUDIO_CACHE.popitem(last=False)
 
 
+def voice_language_for_text(text: str, requested_lang: str = "en") -> str:
+    """Pick the voice from the script of the text, not from the UI language.
+
+    An English sentence read by a Telugu voice is mangled, so English text always
+    gets the English voice even when the user is speaking Telugu.
+    """
+
+    telugu = len(re.findall(r"[\u0C00-\u0C7F]", text))
+    devanagari = len(re.findall(r"[\u0900-\u097F]", text))
+    latin = len(re.findall(r"[A-Za-z]", text))
+    if telugu > devanagari and telugu >= latin * 0.5 and telugu > 0:
+        return "te"
+    if devanagari >= telugu and devanagari >= latin * 0.5 and devanagari > 0:
+        return "hi"
+    return "en"
+
+
 async def synthesize_speech(
     text: str,
     lang: str = "en",
     timeout_sec: float = 6.0,
 ) -> dict[str, Any]:
-    voice = VOICE_MAP.get(lang, VOICE_MAP["en"])
     cleaned = text.strip()
+    voice = VOICE_MAP.get(voice_language_for_text(cleaned, lang), VOICE_MAP["en"])
     if not cleaned:
         return {
             "provider": "browser_fallback",

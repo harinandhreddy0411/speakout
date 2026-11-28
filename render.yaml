@@ -8,5 +8,5 @@ services:
     envVars:
       - key: TZ
         value: Asia/Kolkata
-      - key: SPEAKOUT_DB_PATH
-        value: /tmp/speakout_ledger.db
+      - key: SPEAKOUT_DATA_DIR
+        value: /tmp/speakout-data

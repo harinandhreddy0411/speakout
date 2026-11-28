@@ -17,6 +17,14 @@ def ist_today() -> date:
     return ist_now().date()
 
 
+
+class RealBillProtectedError(Exception):
+    """Raised when a simulated bill would overwrite a bill from an uploaded statement."""
+
+    def __init__(self, biller_key: str) -> None:
+        super().__init__(biller_key)
+        self.biller_key = biller_key
+
 class LedgerRepository:
     def __init__(self, db_path: str | None = None) -> None:
         self.db_path = db_path or os.getenv("SPEAKOUT_DB_PATH", "/tmp/speakout_ledger.db")
@@ -273,8 +281,12 @@ class LedgerRepository:
     ) -> dict[str, Any]:
         with self._connect() as conn:
             existing = conn.execute(
-                "SELECT id, version FROM bills WHERE biller_key = ?", (biller_key,)
+                "SELECT id, version, is_sample FROM bills WHERE biller_key = ?", (biller_key,)
             ).fetchone()
+
+            if existing and not existing["is_sample"]:
+                # Never let simulated sandbox numbers overwrite a bill the user uploaded.
+                raise RealBillProtectedError(biller_key)
 
             if existing:
                 bill_id = existing["id"]

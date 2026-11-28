@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.normalizer import normalize_text
+from app.numberwords import parse_indian_number_words
 
 UNKNOWN_BILLER_MARKERS = [
     "hdfc life",
@@ -22,12 +23,16 @@ MONTH_NAMES = [
     "july", "august", "september", "october", "november", "december",
 ]
 
-EXACT_CONFIRM_PATTERNS = [
-    r"\bconfirm\s+pay\b",
-    r"\bconfirm\s+payment\b",
-    r"\byes\s+confirm\b",
-    r"\bconfirm\s+now\b",
-]
+# A spoken confirmation is accepted only when the WHOLE utterance is the phrase
+# (plus harmless filler).  "do not confirm pay" or "I will confirm pay later"
+# must never open a payment handoff.
+CONFIRM_CORE = {"confirm", "pay", "payment", "now"}
+CONFIRM_FILLER = {"yes", "yeah", "yep", "please", "pls", "ok", "okay", "haan", "han", "ji", "sir"}
+CONFIRM_TRIGGER = {"pay", "payment", "now", "yes", "yeah", "yep", "haan", "han"}
+NEGATIONS = {"no", "nope", "nah", "not", "never", "dont", "cant", "wont", "dont't", "cannot"}
+QUESTION_RE = re.compile(r"\b(?:how much|what is|what s|whats|when|which|how many)\b")
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+DETECT_BARE_NUMBER_FILLER = {"number", "option", "wala", "vala", "no", "num", "item"}
 
 LANGUAGE_SWITCH_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
@@ -183,37 +188,37 @@ class IntentEngine:
             return ParsedIntent(intent="NO_INTENT", normalized_text=norm)
 
         words = norm.split()
+        word_set = set(words)
 
-        if any(w in words for w in ("cancel", "stop", "abort", "nevermind")):
+        if word_set & {"cancel", "stop", "abort", "nevermind"}:
             return ParsedIntent(intent="CANCEL", normalized_text=norm)
 
-        if current_state in {"CONFIRMING_PAYMENT", "SELECTING_PAY_AMOUNT", "DISAMBIGUATING"} and any(
-            w in words for w in ("no", "nope", "nah", "dont")
-        ):
+        negated = bool(word_set & NEGATIONS)
+        # While money is about to move any negation means "do not pay".
+        if current_state == "CONFIRMING_PAYMENT" and negated:
+            return ParsedIntent(intent="CANCEL", normalized_text=norm)
+        # In the other waiting states a bare "no" cancels, but "no, the fridge"
+        # is a correction and must be processed as one.
+        if current_state in {"SELECTING_PAY_AMOUNT", "DISAMBIGUATING"} and negated and len(words) <= 2:
             return ParsedIntent(intent="CANCEL", normalized_text=norm)
 
-        if any(w in words for w in ("repeat", "again")):
+        if word_set & {"repeat", "again"}:
             return ParsedIntent(intent="REPEAT", normalized_text=norm)
 
-        if "son" in words or "family" in words or "whatsapp" in words:
+        if word_set & {"son", "family", "whatsapp"}:
             return ParsedIntent(intent="ASK_FAMILY", normalized_text=norm)
 
-        if any(re.search(pat, norm) for pat in EXACT_CONFIRM_PATTERNS):
+        if self._is_strict_confirm(words, word_set):
             return ParsedIntent(intent="CONFIRM_PAY", normalized_text=norm)
 
-        if current_state == "CONFIRMING_PAYMENT" and "confirm" in words:
+        if current_state == "CONFIRMING_PAYMENT" and "confirm" in word_set:
             return ParsedIntent(intent="INVALID_CONFIRM", normalized_text=norm)
 
         if current_state == "SELECTING_PAY_AMOUNT":
-            if "minimum" in norm or "min" in words:
+            if "minimum" in word_set or "min" in word_set:
                 return ParsedIntent(intent="SELECT_PAY_AMOUNT", normalized_text=norm, pay_amount_type="MINIMUM")
-            if "total" in norm or "full" in words:
+            if "total" in word_set or "full" in word_set:
                 return ParsedIntent(intent="SELECT_PAY_AMOUNT", normalized_text=norm, pay_amount_type="TOTAL")
-
-        if current_state == "DISAMBIGUATING":
-            choice = self._extract_disambiguation_choice(norm)
-            if choice is not None:
-                return ParsedIntent(intent="DISAMBIGUATE_CHOICE", normalized_text=norm, choice_index=choice)
 
         active_keys = {b["biller_key"].lower() for b in bills}
         unknown_biller = self._detect_unknown_biller(norm, active_keys)
@@ -222,18 +227,29 @@ class IntentEngine:
         time_window = self._extract_time_window(norm)
         month_query = self._extract_month(norm)
 
-        if current_state == "DISAMBIGUATING" and (item_query or biller_query):
-            return ParsedIntent(
-                intent="DISAMBIGUATE_CHOICE",
-                normalized_text=norm,
-                biller_query=biller_query,
-                item_query=item_query,
-            )
+        if current_state == "DISAMBIGUATING":
+            new_topic = bool(word_set & {"pay", "payment", "bill", "bills", "due", "print", "statement", "pdf"})
+            if not new_topic:
+                # Naming the item wins over counting words: "the LG one" is the
+                # LG EMI, not "one" = first.
+                if item_query or biller_query:
+                    return ParsedIntent(
+                        intent="DISAMBIGUATE_CHOICE",
+                        normalized_text=norm,
+                        biller_query=biller_query,
+                        item_query=item_query,
+                    )
+                choice = self._extract_disambiguation_choice(norm, words)
+                if choice is not None:
+                    return ParsedIntent(intent="DISAMBIGUATE_CHOICE", normalized_text=norm, choice_index=choice)
+                if word_set & {"other", "another", "bigger", "larger", "smaller", "bada", "chota"}:
+                    # Both EMIs can look identical by amount; never guess.
+                    return ParsedIntent(intent="DISAMBIGUATE_CHOICE", normalized_text=norm)
 
         if "scam" in norm or "fake" in norm or "fraud" in norm or "message real" in norm:
             return ParsedIntent(intent="CHECK_SCAM", normalized_text=norm)
 
-        if "print" in norm or "statement" in norm or "pdf" in norm:
+        if word_set & {"print", "statement", "statements", "pdf"}:
             return ParsedIntent(
                 intent="PRINT_STATEMENT",
                 normalized_text=norm,
@@ -242,7 +258,24 @@ class IntentEngine:
                 month_query=month_query,
             )
 
-        if "pay" in words or "payment" in words:
+        if "pay" in word_set or "payment" in word_set:
+            # "How much do I have to pay for HDFC?" is a question, not an order.
+            if QUESTION_RE.search(norm) and words[0] not in {"pay", "payment"}:
+                if item_query:
+                    return ParsedIntent(
+                        intent="QUERY_EMI",
+                        normalized_text=norm,
+                        biller_query=biller_query,
+                        unknown_biller=unknown_biller,
+                        item_query=item_query,
+                    )
+                return ParsedIntent(
+                    intent="QUERY_BILLS_DUE",
+                    normalized_text=norm,
+                    biller_query=biller_query,
+                    unknown_biller=unknown_biller,
+                    time_window=time_window,
+                )
             return ParsedIntent(
                 intent="INITIATE_PAY",
                 normalized_text=norm,
@@ -251,7 +284,14 @@ class IntentEngine:
                 item_query=item_query,
             )
 
-        if "emi" in words or "months" in norm or "remaining" in norm or "instalment" in norm or "installment" in norm or item_query:
+        if (
+            word_set & {"emi", "emis"}
+            or word_set & {"months", "month"}
+            or "remaining" in word_set
+            or "instalment" in word_set
+            or "installment" in word_set
+            or item_query
+        ):
             return ParsedIntent(
                 intent="QUERY_EMI",
                 normalized_text=norm,
@@ -260,21 +300,29 @@ class IntentEngine:
                 item_query=item_query,
             )
 
-        if "bill" in norm or "bills" in norm or "due" in norm or time_window:
-            if "bill" in norm or "bills" in norm or "due" in norm or biller_query or unknown_biller:
-                return ParsedIntent(
-                    intent="QUERY_BILLS_DUE",
-                    normalized_text=norm,
-                    biller_query=biller_query,
-                    unknown_biller=unknown_biller,
-                    time_window=time_window,
-                )
+        if word_set & {"bill", "bills", "due", "overdue"} or biller_query or unknown_biller:
+            return ParsedIntent(
+                intent="QUERY_BILLS_DUE",
+                normalized_text=norm,
+                biller_query=biller_query,
+                unknown_biller=unknown_biller,
+                time_window=time_window,
+            )
 
         return ParsedIntent(intent="NO_INTENT", normalized_text=norm)
 
+    @staticmethod
+    def _is_strict_confirm(words: list[str], word_set: set[str]) -> bool:
+        if "confirm" not in word_set:
+            return False
+        if not (word_set & CONFIRM_TRIGGER):
+            return False
+        return word_set <= (CONFIRM_CORE | CONFIRM_FILLER)
+
     def _detect_unknown_biller(self, norm: str, active_keys: set[str]) -> str | None:
         for marker in UNKNOWN_BILLER_MARKERS:
-            if marker in norm and marker not in active_keys:
+            # Whole-word match: "lic" must not fire inside "policy" or "public".
+            if re.search(rf"\b{re.escape(marker)}\b", norm) and marker not in active_keys:
                 return marker.upper()
         return None
 
@@ -326,29 +374,72 @@ class IntentEngine:
         return None
 
     def _extract_time_window(self, norm: str) -> str | None:
+        """Return a window code the state machine can resolve exactly.
+
+        Codes: today, tomorrow, day_after_tomorrow, this_week, next_week,
+        weekend, overdue, past, this_month, next_month, weekday:<0-6>, month:<1-12>.
+        ``past`` means the user asked about something that already happened
+        (the app must say it cannot answer, not guess).
+        """
+
         words = norm.split()
-        if "today" in words:
+        wset = set(words)
+        if "day after tomorrow" in norm:
+            return "day_after_tomorrow"
+        if "yesterday" in wset or "last week" in norm or "last month" in norm or "previous month" in norm:
+            return "past"
+        if wset & {"overdue", "missed"} or "past due" in norm or re.search(r"\blate\b(?!\s+(?:fee|fees|charge|charges|payment))", norm):
+            return "overdue"
+        if "today" in wset:
             return "today"
-        if "tomorrow" in words:
+        if "tomorrow" in wset:
             return "tomorrow"
-        if "this week" in norm or "week" in words:
+        if "weekend" in wset:
+            return "weekend"
+        if "next week" in norm:
+            return "next_week"
+        if "this week" in norm or "coming week" in norm or "in a week" in norm or "within a week" in norm or "next 7 days" in norm or "next seven days" in norm:
             return "this_week"
         if "next month" in norm:
             return "next_month"
+        if "this month" in norm:
+            return "this_month"
+        for idx, name in enumerate(WEEKDAYS):
+            if name in wset:
+                return f"weekday:{idx}"
+        for idx, name in enumerate(MONTH_NAMES):
+            if name in wset:
+                return f"month:{idx + 1}"
+        if "week" in wset:
+            return "this_week"
         return None
 
     def _extract_month(self, norm: str) -> str | None:
         for m in MONTH_NAMES:
-            if m in norm:
+            if re.search(rf"\b{m}\b", norm):
                 return m.capitalize()
         return None
 
-    def _extract_disambiguation_choice(self, norm: str) -> int | None:
-        words = norm.split()
-        if "first" in words or "1" in words or "one" in words:
-            return 0
-        if "second" in words or "2" in words or "two" in words:
-            return 1
-        if "third" in words or "3" in words or "three" in words:
-            return 2
+    def _extract_disambiguation_choice(self, norm: str, words: list[str] | None = None) -> int | None:
+        """Ordinal / counting answers to "which one?".
+
+        Ordinals are checked first.  Bare counting words ("one", "do", "రెండు")
+        are accepted only in a very short utterance so that "the LG one" or
+        "the one with the fridge" can never be read as "first".
+        """
+
+        words = words or norm.split()
+        wset = set(words)
+        if wset & {"other", "another", "bigger", "larger", "smaller", "bada", "chota", "cheaper"}:
+            return None  # a comparison, not a count: the caller must ask again
+        for ordinal, idx in (("first", 0), ("1st", 0), ("second", 1), ("2nd", 1), ("third", 2), ("3rd", 2)):
+            if ordinal in wset:
+                return idx
+        if "last" in wset:
+            return -1  # resolved against the candidate list by the caller
+        content = [w for w in words if w not in DETECT_BARE_NUMBER_FILLER]
+        if 0 < len(content) <= 2:
+            number = parse_indian_number_words(" ".join(content))
+            if number is not None and 1 <= number <= 9:
+                return number - 1
         return None

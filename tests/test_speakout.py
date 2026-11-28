@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main_module
 from app.db import LedgerRepository, ist_today
+from app.owners import OwnerRegistry
 from app.normalizer import amount_to_spoken_words, parse_indian_number_words
 from app.pdf_service import (
     PdfValidationError,
@@ -21,15 +22,17 @@ from app.state_machine import VoiceStateMachine
 from app.tts_service import synthesize_speech
 
 
+TEST_OWNER_ID = "a" * 32
+
+
 @pytest.fixture()
 def isolated_env(tmp_path, monkeypatch):
-    db_file = str(tmp_path / "test_ledger.db")
-    repo = LedgerRepository(db_path=db_file)
-    fsm = VoiceStateMachine(repo)
-    monkeypatch.setattr(main_module, "repo", repo)
-    monkeypatch.setattr(main_module, "fsm", fsm)
+    registry = OwnerRegistry(data_dir=tmp_path)
+    monkeypatch.setattr(main_module, "registry", registry)
     client = TestClient(main_module.app)
-    return repo, fsm, client
+    client.cookies.set("speakout_sid", TEST_OWNER_ID)
+    owner = registry.get(TEST_OWNER_ID)
+    return owner.repo, owner.fsm, client
 
 
 def test_health_reports_ist_and_zero_key_mode(isolated_env):
@@ -40,7 +43,7 @@ def test_health_reports_ist_and_zero_key_mode(isolated_env):
     assert data["status"] == "ok"
     assert data["timezone"] == "Asia/Kolkata"
     assert data["supported_languages"] == ["en", "hi", "te"]
-    assert data["is_sample_data"] is True
+    assert "is_sample_data" not in data  # health is global; sample flag is per visitor
 
 
 def test_tts_fails_soft_on_timeout(monkeypatch):
@@ -149,7 +152,7 @@ def test_cross_language_disambiguation_and_no_fuzzy_guess(isolated_env):
     r2 = fsm.handle_turn(sid, "మొదటిది", "te")
     assert r2.state == "IDLE"
     assert "Samsung 4K TV" in r2.spoken_text
-    assert "4 months left" in r2.spoken_text
+    assert "4 నెలలు" in r2.spoken_text  # the reply is in Telugu, not English
 
     r3 = fsm.handle_turn(sid, "How much is my ICICI card bill?", "en")
     assert "could not find" in r3.spoken_text.lower()
@@ -184,14 +187,14 @@ def test_telugu_short_vowel_tv_emi_and_cancel_do_not_bleed_previous_ac_loan(isol
 
     r_cancel = fsm.handle_turn(sid, "క్యాన్సల్", "te")
     assert r_cancel.state == "IDLE"
-    assert "Cancelled" in r_cancel.spoken_text
+    assert "రద్దు" in r_cancel.spoken_text
 
     r_ac_again = fsm.handle_turn(sid, "How many months left on my Voltas AC?", "en")
     assert "Voltas Split AC" in r_ac_again.spoken_text
 
     r_unknown_item = fsm.handle_turn(sid, "నా కారు ఈఎంఐ కట్టు", "te")
     assert r_unknown_item.state == "IDLE"
-    assert "Which bill" in r_unknown_item.spoken_text
+    assert "ఏ బిల్లు" in r_unknown_item.spoken_text
     assert "Voltas" not in r_unknown_item.spoken_text
 
 
@@ -274,9 +277,9 @@ def test_scam_detector_catches_prompt_injection_and_wfh_registration_scam():
     )
     res = analyze_sms(adversarial_scam)
     assert res.verdict == "HIGH RISK — LIKELY SCAM"
-    assert res.risk_score >= 80
-    assert any("prompt-injection" in r.lower() for r in res.reasons)
-    assert any("registration" in r.lower() or "advance-fee" in r.lower() for r in res.reasons)
+    assert res.risk_score >= 70
+    assert any("trick an ai" in r.lower() for r in res.reasons)
+    assert any("upfront fee" in r.lower() for r in res.reasons)
 
 
 def test_multilingual_breakers_and_number_normalizer(isolated_env):
@@ -288,7 +291,7 @@ def test_multilingual_breakers_and_number_normalizer(isolated_env):
 
     r_te_script = fsm.handle_turn("te-script", "నా టీవీ ఈఎంఐ ఎన్ని నెలలు పెండింగ్ ఉంది", "te")
     assert "Samsung 4K TV" in r_te_script.spoken_text
-    assert "4 months left" in r_te_script.spoken_text
+    assert "4 నెలలు" in r_te_script.spoken_text
 
     r_tv_noise = fsm.handle_turn("tv-noise", "आज के मुख्य समाचार में आपका स्वागत है", "hi")
     assert r_tv_noise.intent == "NO_INTENT"

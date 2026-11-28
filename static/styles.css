@@ -1387,3 +1387,13 @@ select:focus-visible {
   outline: 3px solid indigo;
   outline-offset: 2px;
 }
+
+/* Readability floor for low-vision users: no body or label text below 16px.
+   Kept as one override block so it is easy to review or revert. */
+.assistant-subtitle, .brand-sublabel, .dock-secondary-btn, .file-picker-subtitle, .hero-metric-label, .inline-card-note, .row-amount-sub, .state-chip, .tab-count-pill, .tag-pill, .tile-subtitle, .countdown-text, .emi-progress-labels, .footer-link-button, .form-label, .hero-breakdown-line, .hero-eyebrow, .language-option-secondary, .mini-btn-primary, .mini-btn-outline, .modal-subtitle, .privacy-notice-box, .prompt-chip, .quiet-footer, .row-meta, .score-label, .upi-vpa-row {
+  font-size: 16px;
+}
+
+.bbps-category-tab, .diagnostics-list, .global-warning-banner, .language-glyphs, .ledger-tab-button, .result-panel, .splash-footnote, .whatsapp-preview-box, .btn-primary, .btn-success, .btn-secondary, .btn-danger-outline, .command-text-input, .file-picker-title, .form-input, .form-textarea, .inline-card-body, .language-trigger-pill, .live-speech-preview, .tile-title {
+  font-size: 17px;
+}

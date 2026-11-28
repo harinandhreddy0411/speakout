@@ -447,7 +447,18 @@ async function playBase64Audio(audioBase64) {
   });
 }
 
+function langForText(text, fallback) {
+  // Choose the voice from the script of the text: English text must never go to a Telugu voice.
+  const telugu = (text.match(/[\u0C00-\u0C7F]/g) || []).length;
+  const devanagari = (text.match(/[\u0900-\u097F]/g) || []).length;
+  const latin = (text.match(/[A-Za-z]/g) || []).length;
+  if (telugu > devanagari && telugu >= latin * 0.5 && telugu > 0) return "te";
+  if (devanagari >= telugu && devanagari >= latin * 0.5 && devanagari > 0) return "hi";
+  return "en";
+}
+
 async function speakAloud(text, lang) {
+  lang = langForText(text, lang);
   hasSubmittedCurrentSession = true;
   abortRecognitionImmediately();
   isSpeaking = true;
@@ -892,12 +903,12 @@ async function loadHealthAndLedger() {
       statusSnapshot.bbps = h.dependencies.bbps_mode || "Bharat Connect Sandbox";
       statusSnapshot.sarvam = h.dependencies.sarvam_api;
       statusSnapshot.timezone = h.timezone;
-      statusSnapshot.ledgerMode = h.is_sample_data ? "Preloaded Demo + Sandbox" : "Contains User-Uploaded Statement";
       renderDiagnosticsModal();
     }
 
     if (ledgerRes.ok) {
       const ledger = await ledgerRes.json();
+      statusSnapshot.ledgerMode = ledger.is_sample_data ? "Preloaded Demo + Sandbox" : "Contains Your Uploaded Statement";
       renderLedgerDashboard(ledger);
     }
 
@@ -1450,6 +1461,7 @@ ui.runScamCheckButton.addEventListener("click", async () => {
     body: JSON.stringify({
       text,
       sender_header: ui.smsSenderField.value.trim(),
+      lang: activeLang,
     }),
   });
   const data = await res.json();
@@ -1517,6 +1529,13 @@ ui.unlockPdfButton.addEventListener("click", async () => {
   const spoken = `Statement unlocked for ${data.biller_name}. Total due is ${data.total_due} rupees.`;
   appendChatMessage("assistant", spoken);
   speakAloud(spoken, activeLang);
+});
+
+document.getElementById("deleteMyDataButton").addEventListener("click", async () => {
+  await fetch("/api/session/data", { method: "DELETE" });
+  ui.pdfStatusFeedback.classList.remove("hidden");
+  ui.pdfStatusFeedback.textContent = "Your uploaded statements and ledger were deleted. Sample data has been restored.";
+  await loadHealthAndLedger();
 });
 
 ui.loadSampleLockedButton.addEventListener("click", async () => {
