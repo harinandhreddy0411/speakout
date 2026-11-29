@@ -52,6 +52,7 @@
     </div>
   </header>
 
+      <div id="cookieWarning" class="global-warning-banner hidden" role="alert">Cookies are turned off, so SpeakOut cannot keep your private demo session. Please allow cookies for this site and reload.</div>
   <div id="httpContextWarning" class="global-warning-banner hidden" role="alert">
     Browser microphone requires HTTPS or localhost. Use the quick buttons or text bar below.
   </div>
@@ -223,7 +224,7 @@
             </svg>
           </span>
           <span class="tile-title">Add Card / Bill</span>
-          <span class="tile-subtitle">Bharat Connect</span>
+          <span class="tile-subtitle">Demo billers</span>
         </button>
 
         <button id="quickActionScamCheck" class="quick-action-tile" type="button">
@@ -284,7 +285,9 @@
   </main>
 
   <footer class="quiet-footer">
-    <span>SpeakOut! Demo Ledger (Zero-Retention Local Mode)</span>
+    <span>SpeakOut! Demo Ledger (private to this browser, deleted when you leave or reset)</span>
+    <span aria-hidden="true">•</span>
+    <button id="resetDemoButton" class="footer-link-button" type="button">Reset demo</button>
     <span aria-hidden="true">•</span>
     <button id="openDiagnosticsButton" class="footer-link-button" type="button">System Diagnostics</button>
   </footer>
@@ -320,7 +323,7 @@
       <div class="modal-header">
         <div>
           <h2 id="bbpsModalTitle" class="modal-title">Add Card, Loan or Bill</h2>
-          <p class="modal-subtitle">Fetch via Bharat Connect (BBPS Sandbox) with Mobile + Last 4 Digits</p>
+          <p class="modal-subtitle">Demo billers with fixed sample amounts (not live Bharat Connect data)</p>
         </div>
         <button class="icon-close-btn" data-close-modal="bbpsModalBackdrop" type="button" aria-label="Close">&times;</button>
       </div>
@@ -357,7 +360,7 @@
       <div class="modal-header">
         <div>
           <h2 id="scamModalTitle" class="modal-title">Scam SMS Shield</h2>
-          <p class="modal-subtitle">Detects phishing links, advance-fee scams, OTP traps &amp; AI prompt injections</p>
+          <p class="modal-subtitle">Checks for phishing links, fee scams, OTP traps and look-alike bank links. It never calls a message safe.</p>
         </div>
         <button class="icon-close-btn" data-close-modal="scamModalBackdrop" type="button" aria-label="Close">&times;</button>
       </div>
@@ -391,13 +394,13 @@
       <div class="modal-header">
         <div>
           <h2 id="pdfModalTitle" class="modal-title">Statement PDF Vault</h2>
-          <p class="modal-subtitle">Unlock encrypted bank PDFs &amp; export 22pt large-print statements</p>
+          <p class="modal-subtitle">Unlock a demo-format statement PDF in memory &amp; export a 22pt large-print copy</p>
         </div>
         <button class="icon-close-btn" data-close-modal="pdfModalBackdrop" type="button" aria-label="Close">&times;</button>
       </div>
       <div class="modal-body">
         <div class="privacy-notice-box">
-          DPDP Zero-Retention: PDFs unlock strictly in memory. Passwords and uploaded files are never saved to disk or logged.
+          Your PDF file is never saved to disk and the password is never stored or logged. The figures read from it stay in your private session and are deleted after 30 minutes of inactivity or when you press Reset demo. This demo reads the SpeakOut statement format only, not real bank layouts.
         </div>
 
         <label for="pdfUploadInput" class="file-picker-box">
@@ -426,8 +429,6 @@
 
         <button id="unlockPdfButton" class="btn-primary" type="button">Unlock &amp; Register Statement</button>
         <button id="loadSampleLockedButton" class="btn-secondary" type="button">Test with Sample Locked HDFC PDF (HARI4821)</button>
-        <button id="deleteMyDataButton" class="btn-secondary" type="button">Delete my data now</button>
-        <p class="modal-subtitle">Your PDF and password are never written to disk. The numbers read from the statement stay in your private session only and are deleted after 2 hours of inactivity, or right now with the button above. Supported layouts: labelled lines such as &ldquo;Total Amount Due&rdquo; and &ldquo;Payment Due Date&rdquo;, or a label row with values underneath.</p>
 
         <div id="pdfStatusFeedback" class="result-panel hidden"></div>
       </div>

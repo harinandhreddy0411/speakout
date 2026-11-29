@@ -1,20 +1,22 @@
 import os
-import time
-import uuid
-from collections import defaultdict, deque
+import re
+import secrets
 from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.db import RealBillProtectedError, ist_now, ist_today
-from app.owners import OWNER_ID_RE, Owner, OwnerRegistry
+from app.db import IST, ist_now, ist_today
+from app.db import RealBillProtectedError
+from app.i18n import t
+from app.limits import SlidingWindowLimiter
+from app.money import format_inr, paise_to_display, spoken_amount
 from app.pdf_service import (
     MAX_PDF_BYTES,
     PdfValidationError,
@@ -23,137 +25,47 @@ from app.pdf_service import (
     parse_uploaded_statement,
 )
 from app.scam_detector import analyze_sms
+from app.sessions import COOKIE_NAME, SID_RE, RateLimited, SessionRegistry, Visitor
 from app.tts_service import synthesize_speech
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
-registry = OwnerRegistry()
+registry = SessionRegistry()
 
 app = FastAPI(title="SpeakOut! Voice Financial Companion", version="1.4.0")
-
-OWNER_COOKIE = "speakout_sid"
-
-
-@app.middleware("http")
-async def attach_owner_cookie(request: Request, call_next):
-    """Give every browser its own private ledger via a random cookie id."""
-
-    owner_id = request.cookies.get(OWNER_COOKIE, "")
-    is_new = not OWNER_ID_RE.fullmatch(owner_id)
-    if is_new:
-        owner_id = uuid.uuid4().hex
-    request.state.owner_id = owner_id
-    response = await call_next(request)
-    if is_new:
-        secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-        response.set_cookie(
-            OWNER_COOKIE,
-            owner_id,
-            httponly=True,
-            samesite="lax",
-            secure=secure,
-            max_age=int(registry.idle_seconds),
-        )
-    return response
-
-
-def get_owner(request: Request) -> Owner:
-    return registry.get(request.state.owner_id)
-
-
-_RATE_BUCKETS: dict[tuple[str, str], deque[float]] = defaultdict(deque)
-
-
-def rate_limit(name: str, max_calls: int, window_seconds: float = 60.0):
-    """Small per-IP sliding-window limit so a public link cannot be used as a
-    free text-to-speech proxy or hammered with uploads."""
-
-    def dependency(request: Request) -> None:
-        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        ip = forwarded or (request.client.host if request.client else "unknown")
-        bucket = _RATE_BUCKETS[(name, ip)]
-        now = time.monotonic()
-        while bucket and now - bucket[0] > window_seconds:
-            bucket.popleft()
-        if len(bucket) >= max_calls:
-            raise HTTPException(status_code=429, detail="Too many requests. Please wait a moment and try again.")
-        bucket.append(now)
-        if len(_RATE_BUCKETS) > 5000:
-            for key in [k for k, v in _RATE_BUCKETS.items() if not v][:1000]:
-                _RATE_BUCKETS.pop(key, None)
-
-    return dependency
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-SARVAM_LANG_MAP: dict[str, str] = {
-    "en": "en-IN",
-    "hi": "hi-IN",
-    "te": "te-IN",
+SARVAM_LANG_MAP: dict[str, str] = {"en": "en-IN", "hi": "hi-IN", "te": "te-IN"}
+
+MAX_JSON_BODY_BYTES = 128 * 1024
+MAX_UPLOAD_BODY_BYTES = MAX_PDF_BYTES + 512 * 1024  # PDF plus multipart overhead
+MAX_AUDIO_BYTES = 8 * 1024 * 1024
+UPLOAD_PATHS = {"/api/pdf/upload": MAX_UPLOAD_BODY_BYTES, "/api/stt": MAX_AUDIO_BYTES + 512 * 1024}
+
+# Per-visitor limits: (max requests, per seconds). Keeps the free-tier server and the TTS proxy safe.
+LIMITERS: dict[str, SlidingWindowLimiter] = {
+    "turn": SlidingWindowLimiter(120, 60),
+    "tts": SlidingWindowLimiter(40, 60),
+    "stt": SlidingWindowLimiter(20, 60),
+    "upload": SlidingWindowLimiter(6, 60),
+    "sample": SlidingWindowLimiter(10, 60),
+    "scam": SlidingWindowLimiter(30, 60),
+    "billers": SlidingWindowLimiter(20, 60),
+    "write": SlidingWindowLimiter(60, 60),
 }
 
-BBPS_SANDBOX_CATALOG: dict[str, dict[str, Any]] = {
-    "icici": {
-        "biller_name": "ICICI Amazon Pay Credit Card",
-        "bill_type": "CREDIT_CARD",
-        "category": "CREDIT_CARD",
-        "total_due": 8940,
-        "min_due": 895,
-        "days_until_due": 5,
-    },
-    "axis": {
-        "biller_name": "Axis Bank ACE Credit Card",
-        "bill_type": "CREDIT_CARD",
-        "category": "CREDIT_CARD",
-        "total_due": 5280,
-        "min_due": 530,
-        "days_until_due": 7,
-    },
-    "kotak": {
-        "biller_name": "Kotak League Platinum Card",
-        "bill_type": "CREDIT_CARD",
-        "category": "CREDIT_CARD",
-        "total_due": 4360,
-        "min_due": 440,
-        "days_until_due": 6,
-    },
-    "tatacapital": {
-        "biller_name": "Tata Capital",
-        "item_name": "Tata Capital Home Appliance Loan",
-        "bill_type": "LOAN",
-        "category": "LOAN",
-        "total_due": 2450,
-        "min_due": 2450,
-        "total_months": 12,
-        "paid_months": 7,
-        "days_until_due": 5,
-    },
-    "tatapower": {
-        "biller_name": "Tata Power Electricity",
-        "bill_type": "UTILITY",
-        "category": "UTILITY",
-        "total_due": 3420,
-        "min_due": 3420,
-        "days_until_due": 3,
-    },
-    "airtel": {
-        "biller_name": "Airtel Postpaid Mobile",
-        "bill_type": "UTILITY",
-        "category": "UTILITY",
-        "total_due": 1199,
-        "min_due": 1199,
-        "days_until_due": 4,
-    },
-    "jio": {
-        "biller_name": "JioFiber Broadband",
-        "bill_type": "UTILITY",
-        "category": "UTILITY",
-        "total_due": 999,
-        "min_due": 999,
-        "days_until_due": 6,
-    },
+# Sample amounts for the "demo billers" screen. These are NOT live Bharat Connect (BBPS) data.
+DEMO_BILLER_CATALOG: dict[str, dict[str, Any]] = {
+    "icici": {"biller_name": "ICICI Amazon Pay Credit Card", "bill_type": "CREDIT_CARD", "category": "CREDIT_CARD", "total_due_paise": 8940_00, "min_due_paise": 895_00, "days_until_due": 5},
+    "axis": {"biller_name": "Axis Bank ACE Credit Card", "bill_type": "CREDIT_CARD", "category": "CREDIT_CARD", "total_due_paise": 5280_00, "min_due_paise": 530_00, "days_until_due": 7},
+    "kotak": {"biller_name": "Kotak League Platinum Card", "bill_type": "CREDIT_CARD", "category": "CREDIT_CARD", "total_due_paise": 4360_00, "min_due_paise": 440_00, "days_until_due": 6},
+    "tatacapital": {"biller_name": "Tata Capital", "item_name": "Tata Capital Home Appliance Loan", "bill_type": "LOAN", "category": "LOAN", "total_due_paise": 2450_00, "min_due_paise": 2450_00, "total_months": 12, "paid_months": 7, "days_until_due": 5},
+    "tatapower": {"biller_name": "Tata Power Electricity", "bill_type": "UTILITY", "category": "UTILITY", "total_due_paise": 3420_00, "min_due_paise": 3420_00, "days_until_due": 3},
+    "airtel": {"biller_name": "Airtel Postpaid Mobile", "bill_type": "UTILITY", "category": "UTILITY", "total_due_paise": 1199_00, "min_due_paise": 1199_00, "days_until_due": 4},
+    "jio": {"biller_name": "JioFiber Broadband", "bill_type": "UTILITY", "category": "UTILITY", "total_due_paise": 999_00, "min_due_paise": 999_00, "days_until_due": 6},
 }
 
 
@@ -173,10 +85,15 @@ class CompleteDemoPaymentRequest(BaseModel):
     session_id: str = Field(default="default-session", min_length=1, max_length=128)
     entity_type: str = Field(pattern="^(bill|loan_emi)$")
     entity_id: int = Field(ge=1)
+    lang: str = Field(default="en", pattern="^(en|hi|te)$")
 
 
 class DismissHandoffRequest(BaseModel):
     session_id: str = Field(default="default-session", min_length=1, max_length=128)
+
+
+class ResetRequest(BaseModel):
+    lang: str = Field(default="en", pattern="^(en|hi|te)$")
 
 
 class ScamCheckRequest(BaseModel):
@@ -189,6 +106,7 @@ class BbpsFetchRequest(BaseModel):
     biller_key: str = Field(min_length=2, max_length=32)
     mobile_number: str = Field(pattern=r"^[6-9]\d{9}$")
     identifier_last4: str = Field(pattern=r"^\d{4}$")
+    lang: str = Field(default="en", pattern="^(en|hi|te)$")
 
 
 class TtsRequest(BaseModel):
@@ -196,7 +114,70 @@ class TtsRequest(BaseModel):
     lang: str = Field(default="en", pattern="^(en|hi|te)$")
 
 
-def _build_ledger_payload(repo: Any) -> dict[str, Any]:
+# ------------------------------------------------------------------ plumbing
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
+        return forwarded[:64]
+    return request.client.host if request.client else "unknown"
+
+
+@app.middleware("http")
+async def session_and_size_guard(request: Request, call_next):
+    """Give every browser a private session cookie and reject oversized request bodies early."""
+    if request.method in {"POST", "PUT", "PATCH"}:
+        limit = UPLOAD_PATHS.get(request.url.path, MAX_JSON_BODY_BYTES)
+        declared = request.headers.get("content-length")
+        if declared is None and request.url.path in UPLOAD_PATHS:
+            return JSONResponse({"detail": "Uploads must declare their size (Content-Length)."}, status_code=411)
+        if declared is not None:
+            try:
+                too_big = int(declared) > limit
+            except ValueError:
+                too_big = True
+            if too_big:
+                return JSONResponse({"detail": "Request is too large."}, status_code=413)
+
+    sid = request.cookies.get(COOKIE_NAME, "")
+    is_new = not SID_RE.match(sid)
+    if is_new:
+        sid = secrets.token_urlsafe(32)
+    request.state.sid = sid
+    response = await call_next(request)
+    if is_new:
+        secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "") == "https"
+        response.set_cookie(COOKIE_NAME, sid, httponly=True, samesite="lax", secure=secure, max_age=60 * 60 * 24, path="/")
+    return response
+
+
+def _visitor(request: Request) -> Visitor:
+    try:
+        return registry.get_or_create(request.state.sid, _client_ip(request))
+    except RateLimited:
+        raise HTTPException(status_code=429, detail="Too many new sessions from this address. Please wait a minute.")
+
+
+def _limit(request: Request, name: str) -> None:
+    if not LIMITERS[name].allow(request.state.sid):
+        raise HTTPException(status_code=429, detail="Too many requests. Please wait a moment and try again.")
+
+
+def _read_capped(upload: UploadFile, limit: int) -> bytes:
+    """Read an upload in chunks and stop as soon as it exceeds the limit."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = upload.file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(status_code=413, detail="File exceeds the size limit.")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _build_ledger_payload(repo) -> dict[str, Any]:
     bills = repo.get_bills()
     card_emis = repo.get_card_emis()
     loan_emis = repo.get_loan_emis()
@@ -205,18 +186,18 @@ def _build_ledger_payload(repo: Any) -> dict[str, Any]:
     unpaid_bills = [b for b in bills if b.get("status", "UNPAID") != "PAID"]
     unpaid_loans = [l for l in loan_emis if l.get("status", "UNPAID") != "PAID"]
 
-    unpaid_bills_total = sum(int(b["total_due"]) for b in unpaid_bills)
-    unpaid_loans_total = sum(int(l["monthly_amount"]) for l in unpaid_loans)
-    total_cycle_due = unpaid_bills_total + unpaid_loans_total
+    unpaid_bills_paise = sum(int(b["total_due_paise"]) for b in unpaid_bills)
+    unpaid_loans_paise = sum(int(l["monthly_amount_paise"]) for l in unpaid_loans)
+    total_cycle_paise = unpaid_bills_paise + unpaid_loans_paise
 
     due_dates = [b["due_date"] for b in unpaid_bills] + [l["due_date"] for l in unpaid_loans]
     next_due_date = min(due_dates) if due_dates else None
 
     parts: list[str] = []
     if unpaid_bills:
-        parts.append(f"{len(unpaid_bills)} unpaid bill{'s' if len(unpaid_bills) != 1 else ''} (₹{unpaid_bills_total:,})")
+        parts.append(f"{len(unpaid_bills)} unpaid bill{'s' if len(unpaid_bills) != 1 else ''} ({format_inr(unpaid_bills_paise)})")
     if unpaid_loans:
-        parts.append(f"{len(unpaid_loans)} standalone loan EMI{'s' if len(unpaid_loans) != 1 else ''} (₹{unpaid_loans_total:,})")
+        parts.append(f"{len(unpaid_loans)} standalone loan EMI{'s' if len(unpaid_loans) != 1 else ''} ({format_inr(unpaid_loans_paise)})")
     if card_emis:
         parts.append(f"{len(card_emis)} card EMI{'s' if len(card_emis) != 1 else ''} already included in card bills")
     breakdown_text = " + ".join(parts[:2])
@@ -228,9 +209,9 @@ def _build_ledger_payload(repo: Any) -> dict[str, Any]:
     return {
         "is_sample_data": repo.has_only_sample_data(),
         "summary": {
-            "total_cycle_due": total_cycle_due,
-            "unpaid_bills_total": unpaid_bills_total,
-            "unpaid_loans_total": unpaid_loans_total,
+            "total_cycle_due": paise_to_display(total_cycle_paise),
+            "unpaid_bills_total": paise_to_display(unpaid_bills_paise),
+            "unpaid_loans_total": paise_to_display(unpaid_loans_paise),
             "unpaid_bill_count": len(unpaid_bills),
             "bill_count": len(bills),
             "unpaid_loan_count": len(unpaid_loans),
@@ -247,6 +228,7 @@ def _build_ledger_payload(repo: Any) -> dict[str, Any]:
     }
 
 
+# -------------------------------------------------------------------- routes
 @app.get("/")
 def serve_index() -> Any:
     index_file = STATIC_DIR / "index.html"
@@ -258,27 +240,29 @@ def serve_index() -> Any:
 @app.get("/health")
 def health_check() -> dict[str, Any]:
     sarvam_enabled = bool(os.getenv("SARVAM_API_KEY"))
+    now = ist_now()
     return {
         "status": "ok",
-        "timezone": "Asia/Kolkata",
-        "ist_time": ist_now().isoformat(),
+        "timezone": getattr(IST, "key", "Asia/Kolkata"),
+        "ist_time": now.isoformat(),
+        "utc_offset": now.strftime("%z"),
         "supported_languages": ["en", "hi", "te"],
+        "active_sessions": registry.count(),
         "sarvam_stt_enabled": sarvam_enabled,
         "dependencies": {
             "stt_default": "Sarvam AI Saarika (configured)"
             if sarvam_enabled
             else "Browser Web Speech API (en-IN / hi-IN / te-IN) + 5-Alt Domain Reranker",
-            "tts_primary": "edge-tts (6s timeout + cache -> locked female browser fallback)",
-            "bbps_mode": "Bharat Connect (BBPS) Local Sandbox (production connects via licensed COU)",
-            "sarvam_api": "Configured"
-            if sarvam_enabled
-            else "Key not set — running in zero-key local/browser mode",
+            "tts_primary": "edge-tts (unofficial endpoint; 6s timeout, cache, circuit breaker) -> browser voice fallback",
+            "demo_billers_mode": "Demo billers: fixed sample amounts, not live Bharat Connect (BBPS) data",
+            "sarvam_api": "Configured" if sarvam_enabled else "Key not set — running in zero-key local/browser mode",
         },
     }
 
 
 @app.post("/api/stt")
 async def transcribe_audio(
+    request: Request,
     audio: UploadFile = File(...),
     lang: str = Form(default="en"),
 ) -> dict[str, Any]:
@@ -288,19 +272,23 @@ async def transcribe_audio(
             status_code=501,
             detail="SARVAM_API_KEY not configured. Use browser Web Speech API in zero-key mode.",
         )
+    _limit(request, "stt")
 
-    audio_bytes = await audio.read()
+    audio_bytes = await audio.read(MAX_AUDIO_BYTES + 1)
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Empty audio recording.")
+    if len(audio_bytes) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Audio recording is too long.")
 
     lang_code = SARVAM_LANG_MAP.get(lang, "en-IN")
+    model = os.getenv("SARVAM_STT_MODEL", "saarika:v2")  # check Sarvam's docs for the current model name
     try:
         async with httpx.AsyncClient(timeout=12.0) as client:
             resp = await client.post(
                 "https://api.sarvam.ai/speech-to-text",
                 headers={"api-subscription-key": api_key},
                 files={"file": (audio.filename or "recording.webm", audio_bytes, audio.content_type or "audio/webm")},
-                data={"language_code": lang_code, "model": "saarika:v2"},
+                data={"language_code": lang_code, "model": model},
             )
         if resp.status_code != 200:
             raise HTTPException(status_code=502, detail=f"Sarvam STT error ({resp.status_code}).")
@@ -313,12 +301,22 @@ async def transcribe_audio(
 
 
 @app.get("/api/ledger")
-def get_ledger(owner: Owner = Depends(get_owner)) -> dict[str, Any]:
-    return _build_ledger_payload(owner.repo)
+def get_ledger(request: Request) -> dict[str, Any]:
+    return _build_ledger_payload(_visitor(request).repo)
+
+
+@app.post("/api/session/reset")
+def reset_session(request: Request, payload: ResetRequest) -> dict[str, Any]:
+    _limit(request, "write")
+    try:
+        visitor = registry.reset(request.state.sid, _client_ip(request))
+    except RateLimited:
+        raise HTTPException(status_code=429, detail="Too many new sessions from this address. Please wait a minute.")
+    return {"status": "reset", "spoken_confirmation": t(payload.lang, "session_reset"), "ledger": _build_ledger_payload(visitor.repo)}
 
 
 @app.get("/api/bbps/billers")
-def list_bbps_billers() -> dict[str, Any]:
+def list_demo_billers() -> dict[str, Any]:
     items = [
         {
             "biller_key": key,
@@ -326,37 +324,41 @@ def list_bbps_billers() -> dict[str, Any]:
             "category": cfg["category"],
             "bill_type": cfg["bill_type"],
         }
-        for key, cfg in BBPS_SANDBOX_CATALOG.items()
+        for key, cfg in DEMO_BILLER_CATALOG.items()
     ]
     return {
-        "mode": "BBPS_SANDBOX",
-        "notice": "Bharat Connect (BBPS) Sandbox Simulation. Production connects through an RBI/NPCI-licensed COU as an Agent Institution.",
+        "mode": "DEMO_BILLERS",
+        "notice": "Demo billers use fixed sample amounts. They are not live Bharat Connect (BBPS) data. A production version would connect through an RBI/NPCI-licensed operator.",
         "billers": items,
     }
 
 
 @app.post("/api/bbps/fetch-bill")
-def fetch_bbps_bill(payload: BbpsFetchRequest, owner: Owner = Depends(get_owner)) -> dict[str, Any]:
-    repo, fsm = owner.repo, owner.fsm
-    key = payload.biller_key.strip().lower()
-    if key not in BBPS_SANDBOX_CATALOG:
-        raise HTTPException(status_code=404, detail=f"Biller '{key}' is not available in the Bharat Connect sandbox.")
+def fetch_demo_bill(request: Request, payload: BbpsFetchRequest) -> dict[str, Any]:
+    _limit(request, "billers")
+    visitor = _visitor(request)
+    repo, fsm = visitor.repo, visitor.fsm
 
-    cfg = BBPS_SANDBOX_CATALOG[key]
+    key = payload.biller_key.strip().lower()
+    if key not in DEMO_BILLER_CATALOG:
+        raise HTTPException(status_code=404, detail=f"Biller '{key}' is not one of the demo billers.")
+
+    cfg = DEMO_BILLER_CATALOG[key]
     due_date = (ist_today() + timedelta(days=cfg["days_until_due"])).isoformat()
 
     if cfg["bill_type"] == "LOAN":
         saved_loan = repo.upsert_bbps_loan(
             lender_name=cfg["biller_name"],
             item_name=cfg["item_name"],
-            monthly_amount=cfg["total_due"],
+            monthly_amount_paise=cfg["total_due_paise"],
             total_months=cfg["total_months"],
             paid_months=cfg["paid_months"],
             due_date=due_date,
             account_last4=payload.identifier_last4,
         )
+        fsm.invalidate_pending_for_entity("loan_emi", saved_loan["id"])
         return {
-            "mode": "BBPS_SANDBOX",
+            "mode": "DEMO_BILLERS",
             "entity_kind": "loan_emi",
             "bill": {
                 "id": saved_loan["id"],
@@ -368,12 +370,12 @@ def fetch_bbps_bill(payload: BbpsFetchRequest, owner: Owner = Depends(get_owner)
                 "due_date": saved_loan["due_date"],
             },
             "loan": saved_loan,
-            "spoken_confirmation": (
-                f"Linked {saved_loan['item_name']} with {saved_loan['lender_name']} ending {payload.identifier_last4}. "
-                f"Monthly EMI is {saved_loan['monthly_amount']} rupees with {saved_loan['remaining_months']} months left, "
-                f"next due on {saved_loan['due_date']}."
+            "spoken_confirmation": t(
+                payload.lang, "demo_loan_linked",
+                item=saved_loan["item_name"], lender=saved_loan["lender_name"],
+                months=saved_loan["remaining_months"], amt=spoken_amount(saved_loan["monthly_amount_paise"], payload.lang),
             ),
-            "notice": "Demo Bharat Connect (BBPS) Loan EMI Fetch using mobile number and last 4 digits.",
+            "notice": "Demo loan with a fixed sample amount (not live Bharat Connect data).",
         }
 
     try:
@@ -382,38 +384,36 @@ def fetch_bbps_bill(payload: BbpsFetchRequest, owner: Owner = Depends(get_owner)
             biller_key=key,
             bill_type=cfg["bill_type"],
             account_last4=payload.identifier_last4,
-            total_due=cfg["total_due"],
-            min_due=cfg["min_due"],
+            total_due_paise=cfg["total_due_paise"],
+            min_due_paise=cfg["min_due_paise"],
             due_date=due_date,
         )
     except RealBillProtectedError:
         raise HTTPException(
             status_code=409,
             detail="You already have a bill for this biller from an uploaded statement. "
-            "Use 'Delete my data now' first if you want to link the simulated sandbox bill instead.",
+            "Press Reset demo first if you want the simulated sandbox bill instead.",
         )
-    fsm.invalidate_pending_for_bill(saved["id"])
+    fsm.invalidate_pending_for_entity("bill", saved["id"])
 
     return {
-        "mode": "BBPS_SANDBOX",
+        "mode": "DEMO_BILLERS",
         "entity_kind": "bill",
         "bill": saved,
-        "spoken_confirmation": (
-            f"Linked {saved['biller_name']} ending {saved['account_last4']}. "
-            f"Total due is {saved['total_due']} rupees, due on {saved['due_date']}. "
-            f"You can now ask about it or pay it by voice."
+        "spoken_confirmation": t(
+            payload.lang, "demo_bill_linked",
+            biller=saved["biller_name"], last4=saved["account_last4"],
+            amt=spoken_amount(saved["total_due_paise"], payload.lang), due=saved["due_date"],
         ),
-        "notice": "Demo Bharat Connect (BBPS) Bill Fetch using mobile number and last 4 digits.",
+        "notice": "Demo biller with a fixed sample amount (not live Bharat Connect data).",
     }
 
 
 @app.post("/api/voice/turn")
-def voice_turn(
-    payload: VoiceTurnRequest,
-    owner: Owner = Depends(get_owner),
-    _: None = Depends(rate_limit("voice", 240)),
-) -> dict[str, Any]:
-    repo, fsm = owner.repo, owner.fsm
+def voice_turn(request: Request, payload: VoiceTurnRequest) -> dict[str, Any]:
+    _limit(request, "turn")
+    visitor = _visitor(request)
+    repo, fsm = visitor.repo, visitor.fsm
     ctx = fsm.get_session(payload.session_id)
     best_text = fsm.engine.choose_best_transcript(
         primary_text=payload.text,
@@ -423,124 +423,111 @@ def voice_turn(
         card_emis=repo.get_card_emis(),
         loan_emis=repo.get_loan_emis(),
     )
-    result = fsm.handle_turn(
-        session_id=payload.session_id,
-        raw_text=best_text,
-        requested_lang=payload.lang,
-    )
+    result = fsm.handle_turn(session_id=payload.session_id, raw_text=best_text, requested_lang=payload.lang)
     out = asdict(result)
     out["resolved_transcript"] = best_text
     return out
 
 
 @app.post("/api/payment/confirm-tap")
-def confirm_payment_tap(payload: TapConfirmRequest, owner: Owner = Depends(get_owner)) -> dict[str, Any]:
-    result = owner.fsm.confirm_payment_by_tap(
-        session_id=payload.session_id,
-        token=payload.confirm_token,
-    )
+def confirm_payment_tap(request: Request, payload: TapConfirmRequest) -> dict[str, Any]:
+    _limit(request, "write")
+    result = _visitor(request).fsm.confirm_payment_by_tap(session_id=payload.session_id, token=payload.confirm_token)
     return asdict(result)
 
 
 @app.post("/api/payment/complete-demo")
-def complete_demo_payment(payload: CompleteDemoPaymentRequest, owner: Owner = Depends(get_owner)) -> dict[str, Any]:
-    repo, fsm = owner.repo, owner.fsm
-    updated = repo.mark_entity_paid(payload.entity_type, payload.entity_id)
+def complete_demo_payment(request: Request, payload: CompleteDemoPaymentRequest) -> dict[str, Any]:
+    _limit(request, "write")
+    visitor = _visitor(request)
+    updated = visitor.repo.mark_entity_paid(payload.entity_type, payload.entity_id)
     if not updated:
         raise HTTPException(status_code=404, detail="Bill or loan not found.")
-    fsm.clear_session_handoff(payload.session_id)
-    ledger = _build_ledger_payload(repo)
+    visitor.fsm.clear_session_handoff(payload.session_id)
+    ledger = _build_ledger_payload(visitor.repo)
     label = updated.get("biller_name") or f"{updated.get('lender_name')} ({updated.get('item_name')})"
+    key = "demo_already_paid" if updated.get("already_paid") else "demo_marked_paid"
     return {
         "status": "PAID",
+        "already_paid": bool(updated.get("already_paid")),
         "entity_type": payload.entity_type,
         "entity_id": payload.entity_id,
-        "spoken_confirmation": (
-            f"Marked {label} as paid in demo ledger. "
-            f"Your remaining cycle due is now {ledger['summary']['total_cycle_due']} rupees."
-        ),
+        "spoken_confirmation": t(payload.lang, key, biller=label),
         "ledger": ledger,
     }
 
 
 @app.post("/api/session/dismiss-handoff")
-def dismiss_handoff(payload: DismissHandoffRequest, owner: Owner = Depends(get_owner)) -> dict[str, str]:
-    owner.fsm.clear_session_handoff(payload.session_id)
+def dismiss_handoff(request: Request, payload: DismissHandoffRequest) -> dict[str, str]:
+    _visitor(request).fsm.clear_session_handoff(payload.session_id)
     return {"status": "cleared"}
 
 
 @app.post("/api/scam/check")
-def check_scam(
-    payload: ScamCheckRequest,
-    _: None = Depends(rate_limit("scam", 120)),
-) -> dict[str, Any]:
-    result = analyze_sms(payload.text, payload.sender_header, payload.lang)
-    return asdict(result)
+def check_scam(request: Request, payload: ScamCheckRequest) -> dict[str, Any]:
+    _limit(request, "scam")
+    return asdict(analyze_sms(payload.text, payload.sender_header, payload.lang))
+
+
+def _unlock_response(parsed: dict[str, Any], lang: str, visitor: Visitor) -> dict[str, Any]:
+    visitor.fsm.invalidate_pending_for_bill(parsed["bill_id"])
+    parsed["spoken_confirmation"] = t(
+        lang, "pdf_unlocked", biller=parsed["biller_name"], amt=spoken_amount(parsed["total_due_paise"], lang)
+    )
+    return parsed
 
 
 @app.post("/api/pdf/upload")
-async def upload_statement_pdf(
+def upload_statement_pdf(
+    request: Request,
     file: UploadFile = File(...),
-    password: str = Form(default=""),
-    owner: Owner = Depends(get_owner),
-    _: None = Depends(rate_limit("pdf", 20)),
+    password: str = Form(default="", max_length=128),
+    lang: str = Form(default="en"),
 ) -> dict[str, Any]:
-    repo, fsm = owner.repo, owner.fsm
-    # Read one byte past the limit so an oversized file is rejected without
-    # loading all of it into memory.
-    pdf_bytes = await file.read(MAX_PDF_BYTES + 1)
+    # A plain `def` endpoint runs in a worker thread, so slow PDF parsing never blocks other visitors.
+    _limit(request, "upload")
+    visitor = _visitor(request)
+    pdf_bytes = _read_capped(file, MAX_PDF_BYTES)
     try:
-        parsed = parse_uploaded_statement(pdf_bytes, password, repo, is_sample=False)
+        parsed = parse_uploaded_statement(pdf_bytes, password, visitor.repo, is_sample=False)
     except PdfValidationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
-
-    fsm.invalidate_pending_for_bill(parsed["bill_id"])
-    return parsed
+    return _unlock_response(parsed, lang if lang in ("en", "hi", "te") else "en", visitor)
 
 
 @app.post("/api/pdf/load-sample-locked")
 def load_sample_locked_pdf(
-    password: str = Form(default="HARI4821"),
-    owner: Owner = Depends(get_owner),
-    _: None = Depends(rate_limit("pdf", 20)),
+    request: Request,
+    password: str = Form(default="HARI4821", max_length=128),
+    lang: str = Form(default="en"),
 ) -> dict[str, Any]:
-    repo, fsm = owner.repo, owner.fsm
+    _limit(request, "sample")
+    visitor = _visitor(request)
     sample_bytes = generate_sample_locked_pdf(password="HARI4821")
     try:
-        parsed = parse_uploaded_statement(sample_bytes, password, repo, is_sample=True)
+        parsed = parse_uploaded_statement(sample_bytes, password, visitor.repo, is_sample=True)
     except PdfValidationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
-
-    fsm.invalidate_pending_for_bill(parsed["bill_id"])
-    return parsed
+    return _unlock_response(parsed, lang if lang in ("en", "hi", "te") else "en", visitor)
 
 
 @app.get("/api/pdf/large-print/{statement_id}")
-def download_large_print_pdf(statement_id: int, owner: Owner = Depends(get_owner)) -> Response:
-    stmt = owner.repo.get_statement_by_id(statement_id)
+def download_large_print_pdf(request: Request, statement_id: int) -> Response:
+    _limit(request, "write")
+    stmt = _visitor(request).repo.get_statement_by_id(statement_id)
     if not stmt:
         raise HTTPException(status_code=404, detail="Statement not found.")
     pdf_bytes = generate_large_print_pdf(stmt)
-    filename = f"SpeakOut_LargePrint_{stmt['period_label'].replace(' ', '_')}.pdf"
+    safe_period = re.sub(r"[^A-Za-z0-9_.-]", "_", stmt["period_label"])[:40] or "statement"
+    filename = f"SpeakOut_LargePrint_{safe_period}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
     )
 
 
 @app.post("/api/tts")
-async def text_to_speech(
-    payload: TtsRequest,
-    _: None = Depends(rate_limit("tts", 120)),
-) -> dict[str, Any]:
+async def text_to_speech(request: Request, payload: TtsRequest) -> dict[str, Any]:
+    _limit(request, "tts")
     return await synthesize_speech(payload.text, payload.lang, timeout_sec=6.0)
-
-@app.delete("/api/session/data")
-def delete_my_data(request: Request) -> Response:
-    """Wipe this visitor's ledger and uploaded statements right now."""
-
-    registry.delete(request.state.owner_id)
-    response = Response(content='{"status":"deleted"}', media_type="application/json")
-    response.delete_cookie(OWNER_COOKIE)
-    return response

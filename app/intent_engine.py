@@ -29,6 +29,41 @@ MONTH_NAMES = [
 CONFIRM_CORE = {"confirm", "pay", "payment", "now"}
 CONFIRM_FILLER = {"yes", "yeah", "yep", "please", "pls", "ok", "okay", "haan", "han", "ji", "sir"}
 CONFIRM_TRIGGER = {"pay", "payment", "now", "yes", "yeah", "yep", "haan", "han"}
+def contains_word(text: str, phrase: str, allow_bank_suffix: bool = False) -> bool:
+    """Whole-word (or whole-phrase) match, so 'lic' never fires inside 'public'.
+
+    With allow_bank_suffix, 'hdfcbank' also counts as 'hdfc' (people say both).
+    """
+
+    suffix = "(?:bank)?" if allow_bank_suffix else ""
+    return re.search(rf"(?<![a-z0-9]){re.escape(phrase)}{suffix}(?![a-z0-9])", text) is not None
+
+
+CONFIRM_LEAD_FILLERS = {"yes", "yeah", "haan", "ok", "okay", "please", "pls", "ji"}
+CONFIRM_TRAIL_FILLERS = {"please", "pls", "ji"}
+
+
+def is_exact_confirm(norm_text: str) -> bool:
+    """True only when the WHOLE utterance is a confirmation, e.g. 'Confirm pay' or 'yes confirm'.
+
+    A longer sentence that merely contains the words ('should I confirm pay now?',
+    'I do not confirm payment') is NOT a confirmation.
+    """
+
+    words = norm_text.split()
+    if not words or any(w in NEGATIONS for w in words):
+        return False
+    lead = 0
+    while lead < len(words) and words[lead] in CONFIRM_LEAD_FILLERS:
+        lead += 1
+    rest = words[lead:]
+    while rest and rest[-1] in CONFIRM_TRAIL_FILLERS:
+        rest = rest[:-1]
+    if rest in (["confirm", "pay"], ["confirm", "payment"], ["confirm", "now"]):
+        return True
+    return rest == ["confirm"] and lead > 0 and words[0] in {"yes", "yeah", "haan"}
+
+
 NEGATIONS = {"no", "nope", "nah", "not", "never", "dont", "cant", "wont", "dont't", "cannot"}
 QUESTION_RE = re.compile(r"\b(?:how much|what is|what s|whats|when|which|how many)\b")
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -208,7 +243,7 @@ class IntentEngine:
         if word_set & {"son", "family", "whatsapp"}:
             return ParsedIntent(intent="ASK_FAMILY", normalized_text=norm)
 
-        if self._is_strict_confirm(words, word_set):
+        if is_exact_confirm(norm):
             return ParsedIntent(intent="CONFIRM_PAY", normalized_text=norm)
 
         if current_state == "CONFIRMING_PAYMENT" and "confirm" in word_set:
@@ -311,18 +346,10 @@ class IntentEngine:
 
         return ParsedIntent(intent="NO_INTENT", normalized_text=norm)
 
-    @staticmethod
-    def _is_strict_confirm(words: list[str], word_set: set[str]) -> bool:
-        if "confirm" not in word_set:
-            return False
-        if not (word_set & CONFIRM_TRIGGER):
-            return False
-        return word_set <= (CONFIRM_CORE | CONFIRM_FILLER)
-
     def _detect_unknown_biller(self, norm: str, active_keys: set[str]) -> str | None:
         for marker in UNKNOWN_BILLER_MARKERS:
             # Whole-word match: "lic" must not fire inside "policy" or "public".
-            if re.search(rf"\b{re.escape(marker)}\b", norm) and marker not in active_keys:
+            if contains_word(norm, marker, True) and marker not in active_keys:
                 return marker.upper()
         return None
 
@@ -336,11 +363,11 @@ class IntentEngine:
             return None
         for b in bills:
             key = b["biller_key"].lower()
-            if key in norm:
+            if contains_word(norm, key, True):
                 return key
             if key == "bescom" and "electricity" in norm:
                 return key
-            if key == "tatapower" and "tata power" in norm:
+            if key == "tatapower" and contains_word(norm, "tata power"):
                 return key
             if key == "airtel" and "postpaid" in norm:
                 return key
@@ -348,7 +375,10 @@ class IntentEngine:
                 return key
         for loan in loan_emis:
             lender_first = loan["lender_name"].lower().split()[0]
-            if lender_first in norm:
+            # Speech repair turns "Tata Capital" into "tatacapital", so accept both forms.
+            lender_compound = "".join(loan["lender_name"].lower().split())
+            tokens = norm.split()
+            if lender_first in tokens or lender_compound in tokens:
                 return lender_first
         return None
 

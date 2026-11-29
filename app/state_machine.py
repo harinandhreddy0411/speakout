@@ -3,6 +3,7 @@ import re
 import time
 import urllib.parse
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
@@ -11,29 +12,31 @@ from reportlab.graphics import renderSVG
 from reportlab.graphics.barcode import qr
 from reportlab.graphics.shapes import Drawing
 
-from app.db import LedgerRepository, ist_today
+from app.db import LedgerRepository, ist_today, parse_iso_date
+from app.i18n import join_alternatives, t
 from app.intent_engine import IntentEngine, is_pure_anaphoric_pay
-from app.i18n import amount_kind, tr
-from app.normalizer import amount_to_spoken_words, detect_script_language, format_spoken_date
+from app.money import format_inr, paise_to_display, spoken_amount, upi_amount
+from app.normalizer import detect_script_language, format_spoken_date
 
 CONFIRMATION_TTL_SECONDS = 180
 PLACEHOLDER_VPA = "speakout.demo@upi"
-MAX_SESSIONS_PER_OWNER = 50
+PLACEHOLDER_LINK_PAISE = 100  # the placeholder link only ever carries Rs 1.00
 
 
 def configured_demo_vpa() -> str:
-    """Payee VPA for the demo handoff.
+    """Payee for the demo handoff.
 
-    Set SPEAKOUT_DEMO_VPA to your OWN test VPA to get a link that carries the
-    real bill amount.  Without it the link uses a placeholder payee and Rs 1.00
-    so that scanning it can never send a real bill amount to a stranger.
+    Set SPEAKOUT_DEMO_VPA to your OWN test UPI id to get a link that carries the real bill
+    amount. Without it the link uses a placeholder payee and Rs 1.00, so scanning it can never
+    send a real bill amount to a stranger.
     """
 
     return os.getenv("SPEAKOUT_DEMO_VPA", "").strip()
 
 
 def window_days_overdue(due_iso: str, today: date) -> int:
-    return (today - date.fromisoformat(due_iso)).days
+    due = parse_iso_date(due_iso)
+    return (today - due).days if due else 0
 
 
 def resolve_window(code: str | None, today: date) -> tuple[date, date] | None:
@@ -75,9 +78,22 @@ def resolve_window(code: str | None, today: date) -> tuple[date, date] | None:
                 month = int(code.split(":", 1)[1])
                 year = today.year if month >= today.month else today.year + 1
             start = date(year, month, 1)
-        end = (date(year + (month == 12), (month % 12) + 1, 1)) - timedelta(days=1)
+        end = date(year + (month == 12), (month % 12) + 1, 1) - timedelta(days=1)
         return start, end
     return None
+
+
+def _when(iso: str) -> str:
+    """Readable date for the WhatsApp text message ("2 Dec 2026")."""
+
+    d = parse_iso_date(iso)
+    return f"{d.day} {d.strftime('%b %Y')}" if d else str(iso)
+MAX_CONTEXTS_PER_VISITOR = 16
+
+
+def _rs(paise: int) -> str:
+    """'Rs.14,820' style text for the WhatsApp message."""
+    return format_inr(paise).replace("₹", "Rs.")
 
 LANGUAGE_CONFIRM_TEXT: dict[str, str] = {
     "en": "Switched to Indian English. Ask about your bills, EMIs, or statements.",
@@ -110,7 +126,7 @@ class PendingPayment:
     entity_version: int
     biller_name: str
     account_last4: str
-    amount: int
+    amount_paise: int
     amount_type: str
     due_date: str
     created_at_epoch: float
@@ -160,28 +176,31 @@ class VoiceStateMachine:
     def __init__(self, repo: LedgerRepository) -> None:
         self.repo = repo
         self.engine = IntentEngine()
-        self.sessions: dict[str, SessionContext] = {}
+        self.sessions: OrderedDict[str, SessionContext] = OrderedDict()
 
     def get_session(self, session_id: str) -> SessionContext:
-        if session_id not in self.sessions:
-            if len(self.sessions) >= MAX_SESSIONS_PER_OWNER:
-                # Drop the oldest idle conversation; never one waiting on a payment.
-                for key in list(self.sessions):
-                    if not self.sessions[key].pending_payment:
-                        del self.sessions[key]
-                        break
-            self.sessions[session_id] = SessionContext()
-        return self.sessions[session_id]
+        """Conversation state for one browser tab. Only the 16 most recent tabs are kept."""
+        key = str(session_id)[:64]
+        if key in self.sessions:
+            self.sessions.move_to_end(key)
+        else:
+            self.sessions[key] = SessionContext()
+            while len(self.sessions) > MAX_CONTEXTS_PER_VISITOR:
+                self.sessions.popitem(last=False)
+        return self.sessions[key]
 
-    def invalidate_pending_for_bill(self, bill_id: int) -> None:
+    def invalidate_pending_for_entity(self, entity_type: str, entity_id: int) -> None:
         for ctx in self.sessions.values():
             if (
                 ctx.pending_payment
-                and ctx.pending_payment.entity_type == "bill"
-                and ctx.pending_payment.entity_id == bill_id
+                and ctx.pending_payment.entity_type == entity_type
+                and ctx.pending_payment.entity_id == entity_id
             ):
                 ctx.pending_payment = None
                 ctx.state = "IDLE"
+
+    def invalidate_pending_for_bill(self, bill_id: int) -> None:
+        self.invalidate_pending_for_entity("bill", bill_id)
 
     def clear_session_handoff(self, session_id: str) -> None:
         ctx = self.get_session(session_id)
@@ -223,10 +242,10 @@ class VoiceStateMachine:
             ctx.last_whatsapp_url = None
             ctx.last_whatsapp_summary = None
             ctx.failed_voice_turns = 0
-            return self._reply(ctx, "CANCEL", tr("cancelled", ctx.lang), is_sample)
+            return self._reply(ctx, "CANCEL", t(ctx.lang, "cancelled"), is_sample)
 
         if parsed.intent == "REPEAT":
-            text = ctx.last_spoken or "SpeakOut is ready. Ask about your bills or EMIs."
+            text = ctx.last_spoken or t(ctx.lang, "ready")
             pending = ctx.pending_payment
             expires_at = (
                 pending.created_at_epoch + CONFIRMATION_TTL_SECONDS
@@ -259,7 +278,7 @@ class VoiceStateMachine:
             return self._reply(
                 ctx,
                 "INVALID_CONFIRM",
-                tr("confirm_invalid", ctx.lang),
+                t(ctx.lang, "invalid_confirm"),
                 is_sample,
                 requires_confirm_twin=bool(pending),
                 confirm_token=pending.idempotency_token if pending else None,
@@ -282,7 +301,7 @@ class VoiceStateMachine:
             return self._reply(
                 ctx,
                 parsed.intent,
-                tr("unknown_biller", ctx.lang, name=parsed.unknown_biller),
+                t(ctx.lang, "unknown_biller", name=parsed.unknown_biller),
                 is_sample,
             )
 
@@ -302,13 +321,13 @@ class VoiceStateMachine:
             return self._reply(
                 ctx,
                 "CHECK_SCAM",
-                "Open Scam SMS Shield to paste the suspicious message and verify it aloud.",
+                t(ctx.lang, "check_scam"),
                 is_sample,
             )
 
         ctx.failed_voice_turns += 1
         show_cards = ctx.failed_voice_turns >= 2
-        msg = tr("no_intent_cards" if show_cards else "no_intent", ctx.lang)
+        msg = t(ctx.lang, "no_intent_cards" if show_cards else "no_intent_first")
         return self._reply(ctx, "NO_INTENT", msg, is_sample, show_fallback_cards=show_cards)
 
     def confirm_payment_by_tap(self, session_id: str, token: str) -> TurnResponse:
@@ -318,7 +337,7 @@ class VoiceStateMachine:
             return self._reply(
                 ctx,
                 "CONFIRM_PAY",
-                "There is no active payment waiting for confirmation.",
+                t(ctx.lang, "no_active_payment"),
                 is_sample,
             )
         return self._handle_confirm_pay(ctx, is_sample)
@@ -364,7 +383,7 @@ class VoiceStateMachine:
             ctx.state = "IDLE"
             ctx.active_entity_type = None
             ctx.active_entity_id = None
-            return self._reply(ctx, "QUERY_EMI", tr("emi_not_found", ctx.lang), is_sample)
+            return self._reply(ctx, "QUERY_EMI", t(ctx.lang, "no_matching_emi"), is_sample)
 
         if len(matches) > 1:
             ctx.state = "DISAMBIGUATING"
@@ -375,7 +394,7 @@ class VoiceStateMachine:
                 f"{idx + 1}: {m['data'].get('merchant_name') or m['data'].get('item_name')}"
                 for idx, m in enumerate(matches)
             ]
-            spoken = tr("disambig_prompt", ctx.lang, n=len(matches), names=", ".join(names))
+            spoken = t(ctx.lang, "multi_emi", n=len(matches), names=", ".join(names))
             return self._reply(ctx, "QUERY_EMI", spoken, is_sample)
 
         return self._describe_single_emi(ctx, matches[0], is_sample)
@@ -385,38 +404,32 @@ class VoiceStateMachine:
         ctx.pending_candidates = []
         ctx.failed_voice_turns = 0
         data = item["data"]
-        today = ist_today()
-        due = format_spoken_date(data["due_date"], ctx.lang, today)
+        due_text = format_spoken_date(data["due_date"], ctx.lang, ist_today())
 
         if item["kind"] == "card_emi":
             ctx.active_entity_type = "card_emi"
             ctx.active_entity_id = data["id"]
-            amt = amount_to_spoken_words(data["monthly_amount"], ctx.lang)
+            amt = spoken_amount(data["monthly_amount_paise"], ctx.lang)
             if data["remaining_months"] is None:
-                spoken = tr("emi_card_no_tenure", ctx.lang, item=data["merchant_name"], biller=data["biller_name"], amt=amt, date=due)
+                spoken = t(
+                    ctx.lang, "emi_card_no_tenure",
+                    item=data["merchant_name"], biller=data["biller_name"], amt=amt, due=due_text,
+                )
             else:
-                spoken = tr(
-                    "emi_card_tenure",
-                    ctx.lang,
-                    item=data["merchant_name"],
-                    biller=data["biller_name"],
-                    months=data["remaining_months"],
-                    amt=amt,
-                    date=due,
+                spoken = t(
+                    ctx.lang, "emi_card",
+                    item=data["merchant_name"], biller=data["biller_name"],
+                    months=data["remaining_months"], amt=amt, due=due_text,
                 )
             return self._reply(ctx, "QUERY_EMI", spoken, is_sample)
 
         ctx.active_entity_type = "loan_emi"
         ctx.active_entity_id = data["id"]
-        amt = amount_to_spoken_words(data["monthly_amount"], ctx.lang)
-        spoken = tr(
-            "emi_loan",
-            ctx.lang,
-            item=data["item_name"],
-            lender=data["lender_name"],
-            months=data["remaining_months"],
-            amt=amt,
-            date=due,
+        amt = spoken_amount(data["monthly_amount_paise"], ctx.lang)
+        spoken = t(
+            ctx.lang, "emi_loan",
+            item=data["item_name"], lender=data["lender_name"],
+            months=data["remaining_months"], amt=amt, due=due_text,
         )
         return self._reply(ctx, "QUERY_EMI", spoken, is_sample)
 
@@ -434,12 +447,9 @@ class VoiceStateMachine:
             hits = [
                 c
                 for c in candidates
-                if self._has_token(
-                    parsed.item_query,
-                    c["data"].get("merchant_name") or c["data"].get("item_name") or "",
-                )
+                if self._has_token(parsed.item_query, c["data"].get("merchant_name") or c["data"].get("item_name") or "")
             ]
-            # Never guess: an item word that matches two candidates is still ambiguous.
+            # Never guess: an item word that fits two candidates is still ambiguous.
             if len(hits) == 1:
                 chosen = hits[0]
 
@@ -448,7 +458,7 @@ class VoiceStateMachine:
             return self._reply(
                 ctx,
                 "DISAMBIGUATE_CHOICE",
-                tr("disambig_reprompt", ctx.lang, names=" / ".join(names)),
+                t(ctx.lang, "disambig_again", names=join_alternatives(ctx.lang, names)),
                 is_sample,
             )
 
@@ -470,7 +480,7 @@ class VoiceStateMachine:
         if window == "past":
             ctx.active_entity_type = None
             ctx.active_entity_id = None
-            return self._reply(ctx, "QUERY_BILLS_DUE", tr("window_past", lang), is_sample)
+            return self._reply(ctx, "QUERY_BILLS_DUE", t(lang, "window_past"), is_sample)
 
         unpaid = [b for b in bills if b.get("status", "UNPAID") != "PAID"]
 
@@ -481,65 +491,67 @@ class VoiceStateMachine:
                 return self._reply(
                     ctx,
                     "QUERY_BILLS_DUE",
-                    tr("bill_paid", lang, biller=b["biller_name"], last4=b["account_last4"]),
+                    t(lang, "bill_already_paid_period", biller=b["biller_name"], last4=b["account_last4"]),
                     is_sample,
                 )
             unpaid = [b for b in unpaid if b["biller_key"].lower() == parsed.biller_query]
 
-        unpaid.sort(key=lambda b: b["due_date"])
-        overdue = [b for b in unpaid if date.fromisoformat(b["due_date"]) < today]
-        upcoming = [b for b in unpaid if date.fromisoformat(b["due_date"]) >= today]
+        def due_of(bill: dict[str, Any]) -> date | None:
+            return parse_iso_date(bill["due_date"])  # None for an unreadable date: never crashes
+
+        unpaid = sorted(unpaid, key=lambda b: due_of(b) or date.max)
+        overdue = [b for b in unpaid if (d := due_of(b)) is not None and d < today]
+        upcoming = [b for b in unpaid if (d := due_of(b)) is None or d >= today]
 
         rng = resolve_window(window, today)
-        in_window = upcoming if (rng is None and window != "overdue") else []
-        if rng is not None:
-            in_window = [b for b in upcoming if rng[0] <= date.fromisoformat(b["due_date"]) <= rng[1]]
+        if rng is None:
+            in_window = [] if window == "overdue" else upcoming
+        else:
+            in_window = [b for b in upcoming if (d := due_of(b)) is not None and rng[0] <= d <= rng[1]]
 
-        # A late bill is the thing most worth hearing about, so it is announced for
-        # every "right now" style question, not silently dropped from the list.
+        # A late bill is the thing most worth hearing about, so it is announced for every
+        # "right now" style question instead of silently disappearing from the list.
         surface_overdue = window in {None, "overdue", "today", "tomorrow", "this_week", "this_month"}
         show_overdue = overdue if surface_overdue else []
-        items = show_overdue + ([] if window == "overdue" else in_window)
+        items = show_overdue + in_window
 
         if not items:
             ctx.active_entity_type = None
             ctx.active_entity_id = None
-            key = "bills_none_overdue" if window == "overdue" else "bills_none"
-            return self._reply(ctx, "QUERY_BILLS_DUE", tr(key, lang), is_sample)
+            key = "no_overdue_bills" if window == "overdue" else "no_unpaid_bills"
+            return self._reply(ctx, "QUERY_BILLS_DUE", t(lang, key), is_sample)
+
+        overdue_ids = {b["id"] for b in show_overdue}
 
         def part(b: dict[str, Any]) -> str:
-            amt = amount_to_spoken_words(b["total_due"], lang)
-            if b in show_overdue:
-                return tr("bill_part_overdue", lang, biller=b["biller_name"], amt=amt, days=window_days_overdue(b["due_date"], today))
-            return tr("bill_part", lang, biller=b["biller_name"], amt=amt, date=format_spoken_date(b["due_date"], lang, today))
+            amt = spoken_amount(b["total_due_paise"], lang)
+            if b["id"] in overdue_ids:
+                return t(lang, "bill_part_overdue", biller=b["biller_name"], amt=amt, days=window_days_overdue(b["due_date"], today))
+            return t(lang, "bill_part", biller=b["biller_name"], amt=amt, due=format_spoken_date(b["due_date"], lang, today))
 
         if len(items) == 1:
             b = items[0]
             ctx.active_entity_type = "bill"
             ctx.active_entity_id = b["id"]
-            amt = amount_to_spoken_words(b["total_due"], lang)
+            amt = spoken_amount(b["total_due_paise"], lang)
             due = format_spoken_date(b["due_date"], lang, today)
-            if b in show_overdue:
-                spoken = tr(
-                    "bills_single_overdue",
-                    lang,
-                    biller=b["biller_name"],
-                    last4=b["account_last4"],
-                    days=window_days_overdue(b["due_date"], today),
-                    amt=amt,
-                    date=due,
+            if b["id"] in overdue_ids:
+                spoken = t(
+                    lang, "one_bill_overdue",
+                    biller=b["biller_name"], last4=b["account_last4"],
+                    days=window_days_overdue(b["due_date"], today), amt=amt, due=due,
                 )
             else:
-                spoken = tr("bills_single", lang, biller=b["biller_name"], last4=b["account_last4"], amt=amt, date=due)
+                spoken = t(lang, "one_bill_due", biller=b["biller_name"], last4=b["account_last4"], amt=amt, due=due)
             return self._reply(ctx, "QUERY_BILLS_DUE", spoken, is_sample)
 
         ctx.active_entity_type = None
         ctx.active_entity_id = None
         parts = "; ".join(part(b) for b in items)
         if show_overdue and not in_window and window != "overdue":
-            spoken = tr("bills_none_but_overdue", lang, parts=parts)
+            spoken = t(lang, "overdue_only", parts=parts)
         else:
-            spoken = tr("bills_multi", lang, n=len(items), parts=parts)
+            spoken = t(lang, "many_bills_due", n=len(items), parts=parts)
         return self._reply(ctx, "QUERY_BILLS_DUE", spoken, is_sample)
 
     def _handle_initiate_pay(
@@ -571,9 +583,12 @@ class VoiceStateMachine:
                     if parent:
                         ctx.state = "SELECTING_PAY_AMOUNT"
                         ctx.pending_bill_for_amount = parent
-                        tot = amount_to_spoken_words(parent["total_due"], ctx.lang)
-                        mn = amount_to_spoken_words(parent["min_due"], ctx.lang)
-                        spoken = tr("pay_amount_emi", ctx.lang, item=e["merchant_name"], biller=parent["biller_name"], tot=tot, mn=mn)
+                        spoken = t(
+                            ctx.lang, "card_emi_pay",
+                            item=e["merchant_name"], biller=parent["biller_name"],
+                            tot=spoken_amount(parent["total_due_paise"], ctx.lang),
+                            mn=spoken_amount(parent["min_due_paise"], ctx.lang),
+                        )
                         return self._reply(ctx, "INITIATE_PAY", spoken, is_sample)
             for l in loan_emis:
                 if self._has_token(parsed.item_query, l["item_name"]):
@@ -591,9 +606,12 @@ class VoiceStateMachine:
                         if parent:
                             ctx.state = "SELECTING_PAY_AMOUNT"
                             ctx.pending_bill_for_amount = parent
-                            tot = amount_to_spoken_words(parent["total_due"], ctx.lang)
-                            mn = amount_to_spoken_words(parent["min_due"], ctx.lang)
-                            spoken = tr("pay_amount_emi", ctx.lang, item=e["merchant_name"], biller=parent["biller_name"], tot=tot, mn=mn)
+                            spoken = t(
+                                ctx.lang, "card_emi_pay_anaphoric",
+                                item=e["merchant_name"], biller=parent["biller_name"],
+                                tot=spoken_amount(parent["total_due_paise"], ctx.lang),
+                                mn=spoken_amount(parent["min_due_paise"], ctx.lang),
+                            )
                             return self._reply(ctx, "INITIATE_PAY", spoken, is_sample)
 
         if target_bill:
@@ -601,21 +619,17 @@ class VoiceStateMachine:
                 return self._reply(
                     ctx,
                     "INITIATE_PAY",
-                    tr("bill_paid", ctx.lang, biller=target_bill["biller_name"], last4=target_bill["account_last4"]),
+                    t(ctx.lang, "already_paid_bill", biller=target_bill["biller_name"]),
                     is_sample,
                 )
-            if target_bill["bill_type"] == "CREDIT_CARD" and target_bill["total_due"] != target_bill["min_due"]:
+            if target_bill["bill_type"] == "CREDIT_CARD" and target_bill["total_due_paise"] != target_bill["min_due_paise"]:
                 ctx.state = "SELECTING_PAY_AMOUNT"
                 ctx.pending_bill_for_amount = target_bill
-                tot = amount_to_spoken_words(target_bill["total_due"], ctx.lang)
-                mn = amount_to_spoken_words(target_bill["min_due"], ctx.lang)
-                spoken = tr(
-                    "pay_amount_card",
-                    ctx.lang,
-                    biller=target_bill["biller_name"],
-                    last4=target_bill["account_last4"],
-                    tot=tot,
-                    mn=mn,
+                spoken = t(
+                    ctx.lang, "pay_amount_prompt",
+                    biller=target_bill["biller_name"], last4=target_bill["account_last4"],
+                    tot=spoken_amount(target_bill["total_due_paise"], ctx.lang),
+                    mn=spoken_amount(target_bill["min_due_paise"], ctx.lang),
                 )
                 return self._reply(ctx, "INITIATE_PAY", spoken, is_sample)
             return self._enter_confirm_payment(
@@ -625,7 +639,7 @@ class VoiceStateMachine:
                 entity_version=target_bill["version"],
                 biller_name=target_bill["biller_name"],
                 account_last4=target_bill["account_last4"],
-                amount=target_bill["total_due"],
+                amount_paise=target_bill["total_due_paise"],
                 amount_type="TOTAL",
                 due_date=target_bill["due_date"],
                 is_sample=is_sample,
@@ -636,7 +650,7 @@ class VoiceStateMachine:
                 return self._reply(
                     ctx,
                     "INITIATE_PAY",
-                    f"{target_loan['lender_name']} ({target_loan['item_name']}) is already marked as paid for this cycle.",
+                    t(ctx.lang, "already_paid_loan", lender=target_loan["lender_name"], item=target_loan["item_name"]),
                     is_sample,
                 )
             return self._enter_confirm_payment(
@@ -646,7 +660,7 @@ class VoiceStateMachine:
                 entity_version=target_loan["version"],
                 biller_name=f"{target_loan['lender_name']} ({target_loan['item_name']})",
                 account_last4="LOAN",
-                amount=target_loan["monthly_amount"],
+                amount_paise=target_loan["monthly_amount_paise"],
                 amount_type="EMI_INSTALMENT",
                 due_date=target_loan["due_date"],
                 is_sample=is_sample,
@@ -655,7 +669,7 @@ class VoiceStateMachine:
         return self._reply(
             ctx,
             "INITIATE_PAY",
-            tr("pay_which", ctx.lang),
+            t(ctx.lang, "which_bill_pay"),
             is_sample,
         )
 
@@ -663,14 +677,14 @@ class VoiceStateMachine:
         bill = ctx.pending_bill_for_amount
         if not bill:
             ctx.state = "IDLE"
-            return self._reply(ctx, "SELECT_PAY_AMOUNT", "Please say which bill you want to pay first.", is_sample)
+            return self._reply(ctx, "SELECT_PAY_AMOUNT", t(ctx.lang, "say_bill_first"), is_sample)
 
         live_bill = self.repo.get_bill_by_id(bill["id"])
         if not live_bill:
             ctx.state = "IDLE"
-            return self._reply(ctx, "SELECT_PAY_AMOUNT", "That bill is no longer available.", is_sample)
+            return self._reply(ctx, "SELECT_PAY_AMOUNT", t(ctx.lang, "bill_unavailable"), is_sample)
 
-        amount = live_bill["min_due"] if amount_type == "MINIMUM" else live_bill["total_due"]
+        amount_paise = live_bill["min_due_paise"] if amount_type == "MINIMUM" else live_bill["total_due_paise"]
         ctx.pending_bill_for_amount = None
         return self._enter_confirm_payment(
             ctx,
@@ -679,7 +693,7 @@ class VoiceStateMachine:
             entity_version=live_bill["version"],
             biller_name=live_bill["biller_name"],
             account_last4=live_bill["account_last4"],
-            amount=amount,
+            amount_paise=amount_paise,
             amount_type=amount_type,
             due_date=live_bill["due_date"],
             is_sample=is_sample,
@@ -693,7 +707,7 @@ class VoiceStateMachine:
         entity_version: int,
         biller_name: str,
         account_last4: str,
-        amount: int,
+        amount_paise: int,
         amount_type: str,
         due_date: str,
         is_sample: bool,
@@ -707,20 +721,17 @@ class VoiceStateMachine:
             entity_version=entity_version,
             biller_name=biller_name,
             account_last4=account_last4,
-            amount=amount,
+            amount_paise=amount_paise,
             amount_type=amount_type,
             due_date=due_date,
             created_at_epoch=now_epoch,
             idempotency_token=token,
         )
-        amt_spoken = amount_to_spoken_words(amount, ctx.lang)
-        spoken = tr(
-            "confirm_prompt",
-            ctx.lang,
-            kind=amount_kind(amount_type, ctx.lang),
-            amt=amt_spoken,
-            biller=biller_name,
-            date=format_spoken_date(due_date, ctx.lang, ist_today()),
+        spoken = t(
+            ctx.lang, "confirm_prompt",
+            atype=t(ctx.lang, f"amount_type_{amount_type}"),
+            amt=spoken_amount(amount_paise, ctx.lang), biller=biller_name,
+            due=format_spoken_date(due_date, ctx.lang, ist_today()),
         )
         return self._reply(
             ctx,
@@ -738,7 +749,7 @@ class VoiceStateMachine:
             return self._reply(
                 ctx,
                 "CONFIRM_PAY",
-                "This payment handoff is already open. No duplicate payment was created.",
+                t(ctx.lang, "handoff_already_open"),
                 is_sample,
                 handoff=pending.handoff_payload,
             )
@@ -747,7 +758,7 @@ class VoiceStateMachine:
             return self._reply(
                 ctx,
                 "CONFIRM_PAY",
-                tr("confirm_none", ctx.lang),
+                t(ctx.lang, "no_payment_waiting"),
                 is_sample,
             )
 
@@ -757,52 +768,46 @@ class VoiceStateMachine:
             return self._reply(
                 ctx,
                 "CONFIRM_PAY",
-                "That payment confirmation expired after 3 minutes for your safety. Please ask to pay again.",
+                t(ctx.lang, "confirmation_expired"),
                 is_sample,
             )
 
-        if pending.entity_type == "bill":
-            live = self.repo.get_bill_by_id(pending.entity_id)
-            if not live or live["version"] != pending.entity_version:
-                ctx.state = "IDLE"
-                ctx.pending_payment = None
-                return self._reply(
-                    ctx,
-                    "CONFIRM_PAY",
-                    "This bill was updated while you were confirming. For safety, confirmation was cancelled. Please check the updated amount first.",
-                    is_sample,
-                )
+        # Bills AND loan instalments: if the record changed while the person was confirming
+        # (new PDF, new fetch, marked paid), the confirmation is void.
+        live_version = self.repo.get_entity_version(pending.entity_type, pending.entity_id)
+        if live_version is None or live_version != pending.entity_version:
+            ctx.state = "IDLE"
+            ctx.pending_payment = None
+            return self._reply(ctx, "CONFIRM_PAY", t(ctx.lang, "bill_updated"), is_sample)
 
         custom_vpa = configured_demo_vpa()
         payee_vpa = custom_vpa or PLACEHOLDER_VPA
-        # Without an owner-configured test VPA the link carries Rs 1.00, never the
-        # real bill amount, so a stranger's UPI id can never receive a real bill.
-        link_amount = pending.amount if custom_vpa else 1
+        link_paise = pending.amount_paise if custom_vpa else PLACEHOLDER_LINK_PAISE
         note = urllib.parse.quote(f"SpeakOut Demo {pending.biller_name}")
         upi_uri = (
             f"upi://pay?pa={urllib.parse.quote(payee_vpa, safe='@.-_')}&pn=SpeakOut%20Demo%20Test"
-            f"&am={link_amount:.2f}&cu=INR&tn={note}&tr={pending.idempotency_token.replace('-', '')[:24]}"
+            f"&am={upi_amount(link_paise)}&cu=INR&tn={note}&tr={pending.idempotency_token.replace('-', '')[:24]}"
         )
         record = self.repo.record_payment_handoff(
             idempotency_token=pending.idempotency_token,
             entity_type=pending.entity_type,
             entity_id=pending.entity_id,
             biller_name=pending.biller_name,
-            amount=pending.amount,
+            amount_paise=pending.amount_paise,
             amount_type=pending.amount_type,
             upi_uri=upi_uri,
         )
 
         if custom_vpa:
             mode_notice = (
-                "TEST handoff: the payee is the test UPI ID configured by this app's host, "
-                "not the biller. Production routes through Bharat Connect (BBPS)."
+                "TEST handoff: the payee is the test UPI ID set by this app's host, not the biller. "
+                "A production version would route through Bharat Connect (BBPS)."
             )
         else:
             mode_notice = (
-                f"DEMO handoff: this link pays Rs 1.00 to a placeholder test ID, not the biller. "
-                f"The real bill amount of Rs {pending.amount:,} is what production would pay "
-                f"through Bharat Connect (BBPS)."
+                f"DEMO handoff: this link pays only {format_inr(PLACEHOLDER_LINK_PAISE)} to a placeholder test ID, "
+                f"not the biller. The real bill amount of {format_inr(pending.amount_paise)} is what a production "
+                "version would pay through Bharat Connect (BBPS)."
             )
 
         handoff_payload = {
@@ -811,9 +816,10 @@ class VoiceStateMachine:
             "entity_id": pending.entity_id,
             "biller_name": pending.biller_name,
             "account_last4": pending.account_last4,
-            "amount": pending.amount,
+            "amount": paise_to_display(pending.amount_paise),
+            "amount_paise": pending.amount_paise,
             "amount_type": pending.amount_type,
-            "link_amount": link_amount,
+            "link_amount_paise": link_paise,
             "payee_vpa": payee_vpa,
             "upi_uri": upi_uri,
             "upi_qr_svg": build_upi_qr_svg(upi_uri),
@@ -827,8 +833,10 @@ class VoiceStateMachine:
         pending.handoff_payload = handoff_payload
         ctx.state = "PAYMENT_HANDOFF"
 
-        amt_spoken = amount_to_spoken_words(pending.amount, ctx.lang)
-        spoken = tr("confirm_done", ctx.lang, biller=pending.biller_name, amt=amt_spoken)
+        spoken = t(
+            ctx.lang, "confirmed_handoff",
+            biller=pending.biller_name, amt=spoken_amount(pending.amount_paise, ctx.lang),
+        )
         return self._reply(ctx, "CONFIRM_PAY", spoken, is_sample, handoff=handoff_payload)
 
     def _handle_family_handoff(
@@ -845,45 +853,45 @@ class VoiceStateMachine:
             summary = (
                 f"SpeakOut! Family Check: Please help verify and pay my {p.biller_name} "
                 f"(ending {p.account_last4}, {p.amount_type.replace('_', ' ').title()}) "
-                f"for Rs.{p.amount:,}, due on {p.due_date}."
+                f"for {_rs(p.amount_paise)}, due on {_when(p.due_date)}."
             )
         elif ctx.active_entity_type == "bill" and ctx.active_entity_id:
             b = self.repo.get_bill_by_id(ctx.active_entity_id)
             if b:
                 summary = (
                     f"SpeakOut! Family Check: Please help verify and pay my {b['biller_name']} "
-                    f"(ending {b['account_last4']}) for Rs.{b['total_due']:,}, due on {b['due_date']}."
+                    f"(ending {b['account_last4']}) for {_rs(b['total_due_paise'])}, due on {_when(b['due_date'])}."
                 )
         elif ctx.active_entity_type == "loan_emi" and ctx.active_entity_id:
             loan = self.repo.get_loan_emi_by_id(ctx.active_entity_id)
             if loan:
                 summary = (
                     f"SpeakOut! Family Check: Please help review my {loan['item_name']} loan EMI "
-                    f"with {loan['lender_name']} for Rs.{loan['monthly_amount']:,}/month "
-                    f"({loan['remaining_months']} months left), due on {loan['due_date']}."
+                    f"with {loan['lender_name']} for {_rs(loan['monthly_amount_paise'])}/month "
+                    f"({loan['remaining_months']} months left), due on {_when(loan['due_date'])}."
                 )
         elif ctx.active_entity_type == "card_emi" and ctx.active_entity_id:
             for e in card_emis:
                 if e["id"] == ctx.active_entity_id:
                     summary = (
                         f"SpeakOut! Family Check: Please help review my {e['merchant_name']} EMI "
-                        f"(Rs.{e['monthly_amount']:,}/month inside {e['biller_name']} total Rs.{e['card_total_due']:,}), "
-                        f"due on {e['due_date']}."
+                        f"({_rs(e['monthly_amount_paise'])}/month inside {e['biller_name']} total {_rs(e['card_total_due_paise'])}), "
+                        f"due on {_when(e['due_date'])}."
                     )
                     break
 
         if not summary:
             unpaid_bills = [b for b in bills if b.get("status", "UNPAID") != "PAID"]
             unpaid_loans = [l for l in loan_emis if l.get("status", "UNPAID") != "PAID"]
-            total_due = sum(int(b["total_due"]) for b in unpaid_bills) + sum(
-                int(l["monthly_amount"]) for l in unpaid_loans
+            total_due_paise = sum(int(b["total_due_paise"]) for b in unpaid_bills) + sum(
+                int(l["monthly_amount_paise"]) for l in unpaid_loans
             )
             if unpaid_bills:
                 urgent = unpaid_bills[0]
                 summary = (
                     f"SpeakOut! Family Check: Next due is {urgent['biller_name']} "
-                    f"(ending {urgent['account_last4']}) for Rs.{urgent['total_due']:,} on {urgent['due_date']}. "
-                    f"Total unpaid cycle due across {len(unpaid_bills)} bills and {len(unpaid_loans)} loan EMI is Rs.{total_due:,}."
+                    f"(ending {urgent['account_last4']}) for {_rs(urgent['total_due_paise'])} on {_when(urgent['due_date'])}. "
+                    f"Total unpaid cycle due across {len(unpaid_bills)} bills and {len(unpaid_loans)} loan EMI is {_rs(total_due_paise)}."
                 )
             else:
                 summary = "SpeakOut! Family Check: All current bills are marked paid. No pending payments right now."
@@ -895,7 +903,7 @@ class VoiceStateMachine:
         return self._reply(
             ctx,
             "ASK_FAMILY",
-            "Ready to share with your family on WhatsApp. Tap Share on WhatsApp to send the exact bill details.",
+            t(ctx.lang, "family_ready"),
             is_sample,
             whatsapp_url=wa_url,
             whatsapp_summary=summary,
@@ -907,7 +915,7 @@ class VoiceStateMachine:
             return self._reply(
                 ctx,
                 "PRINT_STATEMENT",
-                "No statement is loaded yet. Opening the statement upload picker so you can upload your PDF.",
+                t(ctx.lang, "no_statement_loaded"),
                 is_sample,
                 open_file_picker=True,
             )
@@ -922,7 +930,7 @@ class VoiceStateMachine:
                 return self._reply(
                     ctx,
                     "PRINT_STATEMENT",
-                    f"I do not have a {parsed.month_query} statement loaded. Available statement period: {available}. You can upload your PDF below.",
+                    t(ctx.lang, "no_month_statement", month=parsed.month_query, available=available),
                     is_sample,
                     open_file_picker=True,
                 )
@@ -932,7 +940,7 @@ class VoiceStateMachine:
             return self._reply(
                 ctx,
                 "PRINT_STATEMENT",
-                "No matching statement found. You can upload your bank PDF below.",
+                t(ctx.lang, "no_matching_statement"),
                 is_sample,
                 open_file_picker=True,
             )
@@ -940,10 +948,7 @@ class VoiceStateMachine:
         stmt = matched[0]
         ctx.state = "IDLE"
         ctx.last_statement_id = stmt["id"]
-        spoken = (
-            f"Your 22-point large-print PDF for {stmt['biller_name']} ({stmt['period_label']}) is ready. "
-            f"Tap Download Large-Print PDF to print or share with a local print shop."
-        )
+        spoken = t(ctx.lang, "statement_ready", biller=stmt["biller_name"], period=stmt["period_label"])
         return self._reply(ctx, "PRINT_STATEMENT", spoken, is_sample, statement_id=stmt["id"])
 
     def _reply(

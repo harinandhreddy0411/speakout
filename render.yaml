@@ -9,4 +9,4 @@ services:
       - key: TZ
         value: Asia/Kolkata
       - key: SPEAKOUT_DATA_DIR
-        value: /tmp/speakout-data
+        value: /tmp/speakout

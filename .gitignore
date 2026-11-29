@@ -1,8 +1,6 @@
+venv/
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
-speakout_ledger.db
-speakout_ledger.db-shm
-speakout_ledger.db-wal
 .env

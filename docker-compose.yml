@@ -6,13 +6,11 @@ services:
       - "8000:8000"
     environment:
       - TZ=Asia/Kolkata
-      - SPEAKOUT_DATA_DIR=/data
-      # Optional: your OWN test UPI id.  Without it the payment handoff carries Rs 1.00
-      # to a placeholder id and can never send a real bill amount to a stranger.
+      - SPEAKOUT_DATA_DIR=/tmp/speakout
+      # Optional. The app starts and shows its main screen with none of these set (see .env.example).
+      - SARVAM_API_KEY=${SARVAM_API_KEY:-}
+      - SPEAKOUT_SESSION_TTL_SECONDS=${SPEAKOUT_SESSION_TTL_SECONDS:-1800}
+      # Optional: your OWN test UPI id. Without it the payment link carries Rs 1.00 to a placeholder id and can
+      # never send a real bill amount to a stranger.
       - SPEAKOUT_DEMO_VPA=${SPEAKOUT_DEMO_VPA:-}
-    volumes:
-      - speakout_data:/data
     restart: unless-stopped
-
-volumes:
-  speakout_data:

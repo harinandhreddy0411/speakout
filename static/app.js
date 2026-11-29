@@ -50,7 +50,7 @@ let cachedBrowserVoices = [];
 const statusSnapshot = {
   stt: "Checking...",
   tts: "edge-tts (locked female voice)",
-  bbps: "Bharat Connect Sandbox",
+  bbps: "Demo billers (fixed sample amounts)",
   sarvam: "Checking...",
   timezone: "Asia/Kolkata",
   ledgerMode: "Checking...",
@@ -143,10 +143,101 @@ const ui = {
   unlockPdfButton: document.getElementById("unlockPdfButton"),
   loadSampleLockedButton: document.getElementById("loadSampleLockedButton"),
   pdfStatusFeedback: document.getElementById("pdfStatusFeedback"),
+  resetDemoButton: document.getElementById("resetDemoButton"),
+  cookieWarning: document.getElementById("cookieWarning"),
 };
 
 function formatINR(value) {
-  return `₹${Number(value || 0).toLocaleString("en-IN")}`;
+  const n = Number(value || 0);
+  const hasPaise = Math.abs(n - Math.round(n)) > 0.004;
+  return `₹${n.toLocaleString("en-IN", {
+    minimumFractionDigits: hasPaise ? 2 : 0,
+    maximumFractionDigits: hasPaise ? 2 : 0,
+  })}`;
+}
+
+// Short messages the browser itself speaks or shows. Longer replies come from the server, already translated.
+const UI_TEXT = {
+  greeting: {
+    en: "SpeakOut is ready. Ask about your bills or EMIs, or tap any card.",
+    hi: "स्पीकआउट तैयार है। अपने बिल या ईएमआई के बारे में पूछिए, या किसी कार्ड को टैप कीजिए।",
+    te: "స్పీక్‌అవుట్ సిద్ధంగా ఉంది. మీ బిల్లులు లేదా ఈఎంఐ గురించి అడగండి, లేదా ఏదైనా కార్డ్‌ను ట్యాప్ చేయండి.",
+  },
+  whatsapp_opened: {
+    en: "Opened WhatsApp with your bill summary. Tap Family anytime if you want to share again.",
+    hi: "आपके बिल का सारांश व्हाट्सऐप में खुल गया है। दोबारा भेजना हो तो कभी भी 'Family' दबाइए।",
+    te: "మీ బిల్లు సారాంశంతో వాట్సాప్ తెరవబడింది. మళ్లీ పంపాలంటే ఎప్పుడైనా 'Family' నొక్కండి.",
+  },
+  server_unreachable: {
+    en: "Could not reach the SpeakOut server. Check your internet connection and try again.",
+    hi: "स्पीकआउट सर्वर से संपर्क नहीं हो सका। अपना इंटरनेट जाँचिए और दोबारा कोशिश कीजिए।",
+    te: "స్పీక్‌అవుట్ సర్వర్‌ను చేరుకోలేకపోయాను. మీ ఇంటర్నెట్‌ను తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.",
+  },
+  too_many: {
+    en: "Too many requests. Please wait a moment and try again.",
+    hi: "बहुत ज़्यादा अनुरोध हो गए हैं। कृपया थोड़ी देर रुककर दोबारा कोशिश कीजिए।",
+    te: "చాలా ఎక్కువ అభ్యర్థనలు. దయచేసి కొద్దిసేపు ఆగి మళ్లీ ప్రయత్నించండి.",
+  },
+  server_error: {
+    en: "Something went wrong on the server. Please try again.",
+    hi: "सर्वर पर कुछ गड़बड़ हो गई। कृपया दोबारा कोशिश कीजिए।",
+    te: "సర్వర్‌లో ఏదో తప్పు జరిగింది. దయచేసి మళ్లీ ప్రయత్నించండి.",
+  },
+  no_voice: {
+    en: "This device has no English voice installed, so replies are shown as text only.",
+    hi: "इस डिवाइस में हिंदी आवाज़ इंस्टॉल नहीं है, इसलिए जवाब केवल लिखे हुए दिखाए जाएँगे।",
+    te: "ఈ పరికరంలో తెలుగు వాయిస్ ఇన్‌స్టాల్ చేయలేదు, అందుకే సమాధానాలు టెక్స్ట్‌గా మాత్రమే చూపబడతాయి.",
+  },
+  scam_not_a_score: {
+    en: "Not a safety rating: SpeakOut never calls a message safe.",
+    hi: "यह सुरक्षा रेटिंग नहीं है: स्पीकआउट किसी संदेश को कभी सुरक्षित नहीं कहता।",
+    te: "ఇది భద్రతా రేటింగ్ కాదు: స్పీక్‌అవుట్ ఏ సందేశాన్నీ సురక్షితమని చెప్పదు.",
+  },
+  pick_file: {
+    en: "Please choose a statement PDF file first.",
+    hi: "कृपया पहले स्टेटमेंट पीडीएफ फ़ाइल चुनिए।",
+    te: "దయచేసి ముందుగా స్టేట్‌మెంట్ పీడీఎఫ్ ఫైల్‌ను ఎంచుకోండి.",
+  },
+};
+
+function uiText(key) {
+  const entry = UI_TEXT[key] || {};
+  return entry[activeLang] || entry.en || "";
+}
+
+function friendlyStatus(status) {
+  if (status === 429) return uiText("too_many");
+  if (status === 413) return "That file is too large.";
+  if (status >= 500) return uiText("server_error");
+  return uiText("server_error");
+}
+
+// Every network call goes through here: it never throws, and it always returns a readable message.
+async function apiFetch(url, options = {}) {
+  try {
+    const res = await fetch(url, { credentials: "same-origin", ...options });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) {
+      data = null;
+    }
+    if (!res.ok) {
+      const detail = data && typeof data.detail === "string" ? data.detail : friendlyStatus(res.status);
+      return { ok: false, status: res.status, data: data || {}, detail };
+    }
+    return { ok: true, status: res.status, data: data || {}, detail: "" };
+  } catch (_) {
+    return { ok: false, status: 0, data: {}, detail: uiText("server_unreachable") };
+  }
+}
+
+function postJson(url, body) {
+  return apiFetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 }
 
 function loadBrowserVoices() {
@@ -161,33 +252,26 @@ if ("speechSynthesis" in window) {
 }
 
 function selectConsistentFemaleVoice(lang) {
+  // Returns a voice in the SAME language only, or null. A voice in another language would read
+  // Telugu or Hindi text as silence or noise, so there is deliberately no cross-language fallback.
   loadBrowserVoices();
-  const targetLang = SPEECH_LANG_MAP[lang] || "en-IN";
-  const shortLang = targetLang.split("-")[0].toLowerCase();
-  const maleExclude = ["ravi", "david", "mark", "hemant", "madhur", "mohan", "prabhat", "george", "daniel", "male"];
-  const femalePrefer = ["neerja", "swara", "shruti", "heera", "kalpana", "zira", "aria", "samantha", "female", "google"];
+  const targetLang = (SPEECH_LANG_MAP[lang] || "en-IN").toLowerCase();
+  const shortLang = targetLang.split("-")[0];
+  const maleNames = new Set(["ravi", "david", "mark", "hemant", "madhur", "mohan", "prabhat", "george", "daniel", "male"]);
+  const femaleNames = new Set(["neerja", "swara", "shruti", "heera", "kalpana", "zira", "aria", "samantha", "female"]);
+  const words = (voice) => voice.name.toLowerCase().split(/[^a-z]+/).filter(Boolean);
 
-  const nonMale = cachedBrowserVoices.filter((v) => {
-    const nameL = v.name.toLowerCase();
-    return !maleExclude.some((m) => nameL.includes(m));
-  });
+  const sameLanguage = cachedBrowserVoices.filter((v) => v.lang.toLowerCase().startsWith(shortLang));
+  const notMale = sameLanguage.filter((v) => !words(v).some((w) => maleNames.has(w)));
+  const isFemale = (v) => words(v).some((w) => femaleNames.has(w));
 
-  const exactFemale = nonMale.find((v) => {
-    const langL = v.lang.toLowerCase();
-    const nameL = v.name.toLowerCase();
-    return langL === targetLang.toLowerCase() && femalePrefer.some((f) => nameL.includes(f));
-  });
-  if (exactFemale) return exactFemale;
-
-  const langMatchFemale = nonMale.find((v) => {
-    const langL = v.lang.toLowerCase();
-    const nameL = v.name.toLowerCase();
-    return langL.startsWith(shortLang) && femalePrefer.some((f) => nameL.includes(f));
-  });
-  if (langMatchFemale) return langMatchFemale;
-
-  const anyFemale = nonMale.find((v) => femalePrefer.some((f) => v.name.toLowerCase().includes(f)));
-  return anyFemale || nonMale[0] || null;
+  return (
+    notMale.find((v) => v.lang.toLowerCase() === targetLang && isFemale(v)) ||
+    notMale.find(isFemale) ||
+    notMale.find((v) => v.lang.toLowerCase() === targetLang) ||
+    notMale[0] ||
+    null
+  );
 }
 
 function ensureAudioContext() {
@@ -305,7 +389,7 @@ function renderDiagnosticsModal() {
   const entries = [
     ["Speech Recognition (STT)", statusSnapshot.stt],
     ["Voice Playback (TTS)", statusSnapshot.tts],
-    ["Bill Fetch Rail", statusSnapshot.bbps],
+    ["Demo Billers", statusSnapshot.bbps],
     ["Ledger Mode", statusSnapshot.ledgerMode],
     ["Sarvam AI", statusSnapshot.sarvam],
     ["Server Timezone", statusSnapshot.timezone],
@@ -437,28 +521,20 @@ function finishListeningGracefully() {
   }
 }
 
+// Resolves true only if the audio really played to the end, so a failed decode can fall back to a browser voice.
 async function playBase64Audio(audioBase64) {
   return new Promise((resolve) => {
     const audio = new Audio(`data:audio/mp3;base64,${audioBase64}`);
     activeAudioElement = audio;
-    audio.onended = resolve;
-    audio.onerror = resolve;
-    audio.play().catch(resolve);
+    audio.onended = () => resolve(true);
+    audio.onerror = () => resolve(false);
+    audio.play().catch(() => resolve(false));
   });
 }
 
-function langForText(text, fallback) {
-  // Choose the voice from the script of the text: English text must never go to a Telugu voice.
-  const telugu = (text.match(/[\u0C00-\u0C7F]/g) || []).length;
-  const devanagari = (text.match(/[\u0900-\u097F]/g) || []).length;
-  const latin = (text.match(/[A-Za-z]/g) || []).length;
-  if (telugu > devanagari && telugu >= latin * 0.5 && telugu > 0) return "te";
-  if (devanagari >= telugu && devanagari >= latin * 0.5 && devanagari > 0) return "hi";
-  return "en";
-}
+const noVoiceNoticeShown = new Set();
 
 async function speakAloud(text, lang) {
-  lang = langForText(text, lang);
   hasSubmittedCurrentSession = true;
   abortRecognitionImmediately();
   isSpeaking = true;
@@ -480,50 +556,53 @@ async function speakAloud(text, lang) {
     const cached = ttsAudioCache.get(cacheKey);
     statusSnapshot.tts = `edge-tts cached (${cached.voice})`;
     renderDiagnosticsModal();
-    await playBase64Audio(cached.audio_base64);
-    playedServerAudio = true;
+    playedServerAudio = await playBase64Audio(cached.audio_base64);
   } else {
-    try {
-      const res = await fetch("/api/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, lang }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.provider === "edge-tts" && data.audio_base64) {
-          ttsAudioCache.set(cacheKey, { audio_base64: data.audio_base64, voice: data.voice });
-          statusSnapshot.tts = `edge-tts (${data.voice})`;
-          renderDiagnosticsModal();
-          await playBase64Audio(data.audio_base64);
-          playedServerAudio = true;
-        } else {
-          statusSnapshot.tts = `Female browser fallback (${data.fallback_reason || "offline"})`;
-          renderDiagnosticsModal();
-        }
+    const tts = await postJson("/api/tts", { text, lang });
+    if (tts.ok) {
+      const data = tts.data;
+      if (data.provider === "edge-tts" && data.audio_base64) {
+        ttsAudioCache.set(cacheKey, { audio_base64: data.audio_base64, voice: data.voice });
+        statusSnapshot.tts = `edge-tts (${data.voice})`;
+        renderDiagnosticsModal();
+        playedServerAudio = await playBase64Audio(data.audio_base64);
+        if (!playedServerAudio) ttsAudioCache.delete(cacheKey);
+      } else {
+        statusSnapshot.tts = `Browser voice fallback (${data.fallback_reason || "offline"})`;
+        renderDiagnosticsModal();
       }
-    } catch (_) {
-      statusSnapshot.tts = "Female browser fallback (network unavailable)";
+    } else {
+      statusSnapshot.tts = `Browser voice fallback (${tts.detail})`;
       renderDiagnosticsModal();
     }
   }
 
   if (!playedServerAudio && "speechSynthesis" in window) {
-    await new Promise((resolve) => {
-      const utter = new SpeechSynthesisUtterance(text);
-      const chosenVoice = selectConsistentFemaleVoice(lang);
-      if (chosenVoice) {
+    const chosenVoice = selectConsistentFemaleVoice(lang);
+    if (!chosenVoice) {
+      // No voice in this language on this device: say so once, in text, instead of staying silent without a reason.
+      if (!noVoiceNoticeShown.has(lang)) {
+        noVoiceNoticeShown.add(lang);
+        appendChatMessage("assistant", uiText("no_voice"));
+      }
+    } else {
+      await new Promise((resolve) => {
+        const utter = new SpeechSynthesisUtterance(text);
         utter.voice = chosenVoice;
         utter.lang = chosenVoice.lang;
-      } else {
-        utter.lang = SPEECH_LANG_MAP[lang] || "en-IN";
-      }
-      utter.rate = 0.92;
-      utter.pitch = 1.04;
-      utter.onend = resolve;
-      utter.onerror = resolve;
-      window.speechSynthesis.speak(utter);
-    });
+        utter.rate = 0.92;
+        utter.pitch = 1.04;
+        // Some browsers never fire onend: never leave the mic button disabled forever.
+        const guard = setTimeout(resolve, Math.max(6000, text.length * 140));
+        const done = () => {
+          clearTimeout(guard);
+          resolve();
+        };
+        utter.onend = done;
+        utter.onerror = done;
+        window.speechSynthesis.speak(utter);
+      });
+    }
   }
 
   isSpeaking = false;
@@ -882,45 +961,44 @@ function populateBbpsBillerSelect(category) {
 }
 
 async function loadHealthAndLedger() {
-  try {
-    const [healthRes, ledgerRes, billersRes] = await Promise.all([
-      fetch("/health"),
-      fetch("/api/ledger"),
-      fetch("/api/bbps/billers"),
-    ]);
+  const [healthRes, ledgerRes, billersRes] = await Promise.all([
+    apiFetch("/health"),
+    apiFetch("/api/ledger"),
+    apiFetch("/api/bbps/billers"),
+  ]);
 
-    if (healthRes.ok) {
-      const h = await healthRes.json();
-      sarvamSttEnabled = Boolean(h.sarvam_stt_enabled);
-      const sttSupported = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-      statusSnapshot.stt = sarvamSttEnabled
-        ? `Sarvam AI Saarika (${SPEECH_LANG_MAP[activeLang]})`
-        : !window.isSecureContext
-        ? "Mic disabled (non-HTTPS)"
-        : sttSupported
-        ? `Web Speech (${SPEECH_LANG_MAP[activeLang]}) + 5-Alt Domain Reranker`
-        : "Browser STT unavailable";
-      statusSnapshot.bbps = h.dependencies.bbps_mode || "Bharat Connect Sandbox";
-      statusSnapshot.sarvam = h.dependencies.sarvam_api;
-      statusSnapshot.timezone = h.timezone;
-      renderDiagnosticsModal();
-    }
-
-    if (ledgerRes.ok) {
-      const ledger = await ledgerRes.json();
-      statusSnapshot.ledgerMode = ledger.is_sample_data ? "Preloaded Demo + Sandbox" : "Contains Your Uploaded Statement";
-      renderLedgerDashboard(ledger);
-    }
-
-    if (billersRes.ok) {
-      const billersData = await billersRes.json();
-      bbpsBillerCatalog = billersData.billers || [];
-      populateBbpsBillerSelect(activeBbpsCategory);
-    }
-  } catch (_) {
-    statusSnapshot.stt = "Backend unreachable";
-    renderDiagnosticsModal();
+  if (healthRes.ok) {
+    const h = healthRes.data;
+    sarvamSttEnabled = Boolean(h.sarvam_stt_enabled);
+    const sttSupported = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+    statusSnapshot.stt = sarvamSttEnabled
+      ? `Sarvam AI Saarika (${SPEECH_LANG_MAP[activeLang]})`
+      : !window.isSecureContext
+      ? "Mic disabled (non-HTTPS)"
+      : sttSupported
+      ? `Web Speech (${SPEECH_LANG_MAP[activeLang]}) + 5-Alt Domain Reranker`
+      : "Browser STT unavailable";
+    statusSnapshot.bbps = (h.dependencies && h.dependencies.demo_billers_mode) || "Demo billers (fixed sample amounts)";
+    statusSnapshot.sarvam = (h.dependencies && h.dependencies.sarvam_api) || "Key not set";
+    statusSnapshot.timezone = h.timezone;
+  } else {
+    statusSnapshot.stt = healthRes.detail;
   }
+
+  if (ledgerRes.ok) {
+    statusSnapshot.ledgerMode = ledgerRes.data.is_sample_data
+      ? "Private session: sample data"
+      : "Private session: contains an uploaded statement";
+    renderLedgerDashboard(ledgerRes.data);
+  } else {
+    statusSnapshot.ledgerMode = ledgerRes.detail;
+  }
+
+  if (billersRes.ok) {
+    bbpsBillerCatalog = billersRes.data.billers || [];
+    populateBbpsBillerSelect(activeBbpsCategory);
+  }
+  renderDiagnosticsModal();
 }
 
 async function sendVoiceTurn(transcriptText, alternatives = []) {
@@ -933,24 +1011,19 @@ async function sendVoiceTurn(transcriptText, alternatives = []) {
   }
   setStateChip(isRepeatCommand ? "Replaying..." : "Checking...");
 
-  try {
-    const res = await fetch("/api/voice/turn", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        session_id: SESSION_ID,
-        text: trimmed,
-        lang: activeLang,
-        alternatives,
-      }),
-    });
-    const data = await res.json();
-    applyTurnResponse(data);
-  } catch (_) {
+  const result = await postJson("/api/voice/turn", {
+    session_id: SESSION_ID,
+    text: trimmed,
+    lang: activeLang,
+    alternatives,
+  });
+  if (!result.ok) {
     playErrorEarcon();
     setStateChip("Error");
-    appendChatMessage("assistant", "Could not reach SpeakOut server. Please check that uvicorn is running.");
+    appendChatMessage("assistant", result.detail);
+    return;
   }
+  applyTurnResponse(result.data);
 }
 
 function applyTurnResponse(data) {
@@ -1258,7 +1331,7 @@ ui.startExperienceButton.addEventListener("click", () => {
   ensureAudioContext();
   ui.launchSplashOverlay.classList.add("hidden");
   playListeningEarcon();
-  const greeting = "SpeakOut is ready. Ask about your bills or EMIs, or tap any card.";
+  const greeting = uiText("greeting");
   appendChatMessage("assistant", greeting);
   speakAloud(greeting, activeLang);
 });
@@ -1316,13 +1389,13 @@ ui.askFamilyDockButton.addEventListener("click", () => sendVoiceTurn("ask my son
 
 ui.confirmPaymentButton.addEventListener("click", async () => {
   if (!activeConfirmToken) return;
-  const res = await fetch("/api/payment/confirm-tap", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: SESSION_ID, confirm_token: activeConfirmToken }),
-  });
-  const data = await res.json();
-  applyTurnResponse(data);
+  const result = await postJson("/api/payment/confirm-tap", { session_id: SESSION_ID, confirm_token: activeConfirmToken });
+  if (!result.ok) {
+    playErrorEarcon();
+    appendChatMessage("assistant", result.detail);
+    return;
+  }
+  applyTurnResponse(result.data);
 });
 
 ui.cancelPaymentButton.addEventListener("click", () => sendVoiceTurn("cancel"));
@@ -1333,7 +1406,7 @@ ui.closeLargePrintButton.addEventListener("click", () => ui.largePrintReceiptCar
 
 ui.whatsappHandoffButton.addEventListener("click", () => {
   dismissActiveHandoffCard(true);
-  appendChatMessage("assistant", "Opened WhatsApp with your bill summary. Tap Family anytime if you want to share again.");
+  appendChatMessage("assistant", uiText("whatsapp_opened"));
 });
 
 ui.copyUpiVpaButton.addEventListener("click", async () => {
@@ -1350,19 +1423,16 @@ ui.copyUpiVpaButton.addEventListener("click", async () => {
 
 ui.markDemoPaidButton.addEventListener("click", async () => {
   if (!activeHandoffEntity) return;
-  const res = await fetch("/api/payment/complete-demo", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      session_id: SESSION_ID,
-      entity_type: activeHandoffEntity.entity_type,
-      entity_id: activeHandoffEntity.entity_id,
-    }),
+  const result = await postJson("/api/payment/complete-demo", {
+    session_id: SESSION_ID,
+    entity_type: activeHandoffEntity.entity_type,
+    entity_id: activeHandoffEntity.entity_id,
+    lang: activeLang,
   });
-  const data = await res.json();
-  if (!res.ok) {
+  const data = result.data;
+  if (!result.ok) {
     playErrorEarcon();
-    appendChatMessage("assistant", data.detail || "Could not complete demo payment.");
+    appendChatMessage("assistant", result.detail);
     return;
   }
   await dismissActiveHandoffCard(false);
@@ -1415,17 +1485,12 @@ ui.fetchBbpsBillButton.addEventListener("click", async () => {
     return;
   }
 
-  const res = await fetch("/api/bbps/fetch-bill", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ biller_key, mobile_number, identifier_last4 }),
-  });
-  const data = await res.json();
-
-  if (!res.ok) {
+  const result = await postJson("/api/bbps/fetch-bill", { biller_key, mobile_number, identifier_last4, lang: activeLang });
+  const data = result.data;
+  if (!result.ok) {
     playErrorEarcon();
     ui.bbpsFetchFeedback.classList.remove("hidden");
-    ui.bbpsFetchFeedback.textContent = `Error: ${data.detail || "Could not fetch bill."}`;
+    ui.bbpsFetchFeedback.textContent = `Error: ${result.detail}`;
     return;
   }
 
@@ -1455,32 +1520,30 @@ ui.fetchBbpsBillButton.addEventListener("click", async () => {
 ui.runScamCheckButton.addEventListener("click", async () => {
   const text = ui.smsMessageField.value.trim();
   if (!text) return;
-  const res = await fetch("/api/scam/check", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      text,
-      sender_header: ui.smsSenderField.value.trim(),
-      lang: activeLang,
-    }),
+  const result = await postJson("/api/scam/check", {
+    text,
+    sender_header: ui.smsSenderField.value.trim(),
+    lang: activeLang,
   });
-  const data = await res.json();
-
-  const tagClass = data.risk_score >= 50 ? "tag-danger" : data.risk_score >= 25 ? "tag-warning" : "tag-success";
-  const barClass = data.risk_score >= 50 ? "risk-high" : data.risk_score >= 25 ? "risk-medium" : "risk-low";
+  if (!result.ok) {
+    playErrorEarcon();
+    appendChatMessage("assistant", result.detail);
+    return;
+  }
+  const data = result.data;
+  const isRed = data.verdict_key === "red";
   ui.scamVerdictPill.textContent = data.verdict;
-  ui.scamVerdictPill.className = `tag-pill ${tagClass}`;
-  ui.scamScoreText.textContent = `Risk: ${data.risk_score}/100`;
-  ui.scamRiskMeterFill.className = `risk-bar-fill ${barClass}`;
-  ui.scamRiskMeterFill.style.width = `${Math.max(8, data.risk_score)}%`;
-
+  ui.scamVerdictPill.className = `tag-pill ${isRed ? "tag-danger" : "tag-warning"}`;
+  // A "risk score" only makes sense when red flags were found. Otherwise say plainly that nothing was proven.
+  ui.scamScoreText.textContent = isRed ? `Risk: ${data.risk_score}/100` : uiText("scam_not_a_score");
+  ui.scamRiskMeterFill.className = `risk-bar-fill ${isRed ? "risk-high" : "risk-medium"}`;
+  ui.scamRiskMeterFill.style.width = `${isRed ? Math.max(8, data.risk_score) : 35}%`;
   ui.scamReasonsList.innerHTML = "";
   (data.reasons || []).forEach((reason) => {
     const li = document.createElement("li");
     li.textContent = reason;
     ui.scamReasonsList.appendChild(li);
   });
-
   ui.scamVerdictCard.classList.remove("hidden");
   appendChatMessage("assistant", data.spoken_warning);
   speakAloud(data.spoken_warning, activeLang);
@@ -1497,71 +1560,76 @@ ui.togglePasswordVisibility.addEventListener("click", () => {
   ui.togglePasswordVisibility.setAttribute("aria-label", isHidden ? "Hide password" : "Show password");
 });
 
+async function finishStatementUnlock(result) {
+  const data = result.data;
+  ui.pdfPasswordField.value = "";
+  ui.pdfStatusFeedback.classList.add("hidden");
+  closeModal("pdfModalBackdrop");
+  ui.largePrintReceiptCard.classList.remove("hidden");
+  ui.downloadLargePrintButton.href = `/api/pdf/large-print/${data.statement_id}`;
+  await loadHealthAndLedger();
+  switchLedgerTab("statements");
+  appendChatMessage("assistant", data.spoken_confirmation);
+  speakAloud(data.spoken_confirmation, activeLang);
+}
+
+function showPdfError(result) {
+  playErrorEarcon();
+  ui.pdfStatusFeedback.classList.remove("hidden");
+  ui.pdfStatusFeedback.textContent = `Error: ${result.detail}`;
+}
+
 ui.unlockPdfButton.addEventListener("click", async () => {
   const file = ui.pdfUploadInput.files[0];
   if (!file) {
     ui.pdfStatusFeedback.classList.remove("hidden");
-    ui.pdfStatusFeedback.textContent = "Please choose a statement PDF file first.";
+    ui.pdfStatusFeedback.textContent = uiText("pick_file");
     return;
   }
   const formData = new FormData();
   formData.append("file", file);
   formData.append("password", ui.pdfPasswordField.value);
-
-  const res = await fetch("/api/pdf/upload", { method: "POST", body: formData });
-  const data = await res.json();
-  if (!res.ok) {
-    playErrorEarcon();
-    ui.pdfStatusFeedback.classList.remove("hidden");
-    ui.pdfStatusFeedback.textContent = `Error: ${data.detail}`;
-    speakAloud(data.detail, activeLang);
+  formData.append("lang", activeLang);
+  const result = await apiFetch("/api/pdf/upload", { method: "POST", body: formData });
+  if (!result.ok) {
+    showPdfError(result);
     return;
   }
-
-  ui.pdfPasswordField.value = "";
-  ui.pdfStatusFeedback.classList.add("hidden");
-  closeModal("pdfModalBackdrop");
-
-  ui.largePrintReceiptCard.classList.remove("hidden");
-  ui.downloadLargePrintButton.href = `/api/pdf/large-print/${data.statement_id}`;
-  await loadHealthAndLedger();
-  switchLedgerTab("statements");
-  const spoken = `Statement unlocked for ${data.biller_name}. Total due is ${data.total_due} rupees.`;
-  appendChatMessage("assistant", spoken);
-  speakAloud(spoken, activeLang);
-});
-
-document.getElementById("deleteMyDataButton").addEventListener("click", async () => {
-  await fetch("/api/session/data", { method: "DELETE" });
-  ui.pdfStatusFeedback.classList.remove("hidden");
-  ui.pdfStatusFeedback.textContent = "Your uploaded statements and ledger were deleted. Sample data has been restored.";
-  await loadHealthAndLedger();
+  await finishStatementUnlock(result);
 });
 
 ui.loadSampleLockedButton.addEventListener("click", async () => {
   const formData = new FormData();
   formData.append("password", ui.pdfPasswordField.value || "HARI4821");
-  const res = await fetch("/api/pdf/load-sample-locked", { method: "POST", body: formData });
-  const data = await res.json();
-  if (!res.ok) {
-    playErrorEarcon();
-    ui.pdfStatusFeedback.classList.remove("hidden");
-    ui.pdfStatusFeedback.textContent = `Error: ${data.detail}`;
+  formData.append("lang", activeLang);
+  const result = await apiFetch("/api/pdf/load-sample-locked", { method: "POST", body: formData });
+  if (!result.ok) {
+    showPdfError(result);
     return;
   }
-
-  ui.pdfPasswordField.value = "";
-  ui.pdfStatusFeedback.classList.add("hidden");
-  closeModal("pdfModalBackdrop");
-
-  ui.largePrintReceiptCard.classList.remove("hidden");
-  ui.downloadLargePrintButton.href = `/api/pdf/large-print/${data.statement_id}`;
-  await loadHealthAndLedger();
-  switchLedgerTab("statements");
-  const spoken = `Sample locked HDFC statement unlocked. Total due is ${data.total_due} rupees.`;
-  appendChatMessage("assistant", spoken);
-  speakAloud(spoken, activeLang);
+  await finishStatementUnlock(result);
 });
+
+ui.resetDemoButton.addEventListener("click", async () => {
+  const result = await postJson("/api/session/reset", { lang: activeLang });
+  if (!result.ok) {
+    playErrorEarcon();
+    appendChatMessage("assistant", result.detail);
+    return;
+  }
+  await dismissActiveHandoffCard(false);
+  stopConfirmCountdown();
+  ui.paymentConfirmSheet.classList.add("hidden");
+  ui.largePrintReceiptCard.classList.add("hidden");
+  activeConfirmToken = null;
+  renderLedgerDashboard(result.data.ledger);
+  appendChatMessage("assistant", result.data.spoken_confirmation);
+  speakAloud(result.data.spoken_confirmation, activeLang);
+});
+
+if (!navigator.cookieEnabled) {
+  ui.cookieWarning.classList.remove("hidden");
+}
 
 if (!window.isSecureContext) {
   ui.httpContextWarning.classList.remove("hidden");

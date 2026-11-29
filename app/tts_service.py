@@ -1,6 +1,7 @@
+import re
 import asyncio
 import base64
-import re
+import time
 from collections import OrderedDict
 from typing import Any
 
@@ -14,6 +15,32 @@ VOICE_MAP: dict[str, str] = {
 
 MAX_CACHE_ITEMS = 128
 _AUDIO_CACHE: OrderedDict[tuple[str, str], str] = OrderedDict()
+
+# edge-tts is an unofficial endpoint and is often blocked from cloud servers. After a few failures in a
+# row we stop trying for a minute so every reply does not wait for a timeout before the browser voice.
+FAILURES_BEFORE_PAUSE = 3
+PAUSE_SECONDS = 60.0
+_consecutive_failures = 0
+_paused_until = 0.0
+
+
+def _record_failure() -> None:
+    global _consecutive_failures, _paused_until
+    _consecutive_failures += 1
+    if _consecutive_failures >= FAILURES_BEFORE_PAUSE:
+        _paused_until = time.monotonic() + PAUSE_SECONDS
+        _consecutive_failures = 0
+
+
+def _record_success() -> None:
+    global _consecutive_failures
+    _consecutive_failures = 0
+
+
+def reset_circuit_breaker() -> None:
+    global _consecutive_failures, _paused_until
+    _consecutive_failures = 0
+    _paused_until = 0.0
 
 
 async def _fetch_edge_audio(text: str, voice: str) -> bytes:
@@ -42,8 +69,8 @@ def _store_cached_audio(cache_key: tuple[str, str], audio_b64: str) -> None:
 def voice_language_for_text(text: str, requested_lang: str = "en") -> str:
     """Pick the voice from the script of the text, not from the UI language.
 
-    An English sentence read by a Telugu voice is mangled, so English text always
-    gets the English voice even when the user is speaking Telugu.
+    An English sentence read by a Telugu voice is mangled, so English text always gets the
+    English voice, even when the person is speaking Telugu.
     """
 
     telugu = len(re.findall(r"[\u0C00-\u0C7F]", text))
@@ -61,8 +88,8 @@ async def synthesize_speech(
     lang: str = "en",
     timeout_sec: float = 6.0,
 ) -> dict[str, Any]:
+    voice = VOICE_MAP.get(voice_language_for_text(text, lang), VOICE_MAP["en"])
     cleaned = text.strip()
-    voice = VOICE_MAP.get(voice_language_for_text(cleaned, lang), VOICE_MAP["en"])
     if not cleaned:
         return {
             "provider": "browser_fallback",
@@ -82,6 +109,14 @@ async def synthesize_speech(
             "cached": True,
         }
 
+    if time.monotonic() < _paused_until:
+        return {
+            "provider": "browser_fallback",
+            "voice": voice,
+            "audio_base64": None,
+            "fallback_reason": "edge-tts paused after repeated failures; using the browser voice",
+        }
+
     try:
         audio_bytes = await asyncio.wait_for(
             _fetch_edge_audio(cleaned, voice),
@@ -95,6 +130,7 @@ async def synthesize_speech(
                 "fallback_reason": "empty audio stream",
             }
         audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
+        _record_success()
         _store_cached_audio(cache_key, audio_b64)
         return {
             "provider": "edge-tts",
@@ -104,6 +140,7 @@ async def synthesize_speech(
             "cached": False,
         }
     except asyncio.TimeoutError:
+        _record_failure()
         return {
             "provider": "browser_fallback",
             "voice": voice,
@@ -111,6 +148,7 @@ async def synthesize_speech(
             "fallback_reason": "edge-tts timed out",
         }
     except Exception as exc:
+        _record_failure()
         return {
             "provider": "browser_fallback",
             "voice": voice,

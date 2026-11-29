@@ -1,34 +1,63 @@
-name: Verify Zero-Key Docker Boot & Tests
+name: Tests and zero-key Docker boot
 
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install fonts used by the large-print PDF
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run the test suite
+        run: pytest -v
+
   docker-verify:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Build and start with one command (zero secret keys)
+      - name: Build and start with one command (no .env, no secret keys)
         run: docker compose up --build -d
 
-      - name: Verify /health endpoint in IST
+      - name: Wait for the app and check /health (timezone and clock offset)
         run: |
           curl --fail --silent --show-error \
-            --retry 10 --retry-delay 2 --retry-all-errors \
-            http://localhost:8000/health | grep -q '"timezone":"Asia/Kolkata"'
-          curl -s http://localhost:8000/health
+            --retry 15 --retry-delay 2 --retry-all-errors \
+            http://localhost:8000/health -o health.json
+          cat health.json
+          python3 - <<'PY'
+          import json
+          h = json.load(open("health.json"))
+          assert h["status"] == "ok", h
+          assert h["timezone"] == "Asia/Kolkata", h
+          assert h["utc_offset"] == "+0530", h
+          PY
 
-      - name: Verify the main screen is served without any key
+      - name: Main screen is the app, not a default page
+        run: curl --fail --silent http://localhost:8000/ | grep -q "SpeakOut"
+
+      - name: Container runs as a non-root user and contains no test tooling
         run: |
-          curl --fail --silent --show-error http://localhost:8000/ | grep -q "SpeakOut"
+          test "$(docker compose exec -T speakout id -u)" != "0"
+          ! docker compose exec -T speakout python -c "import pytest"
 
-      - name: Run full pytest suite inside container
-        run: docker compose exec -T speakout pytest -v
+      - name: End-to-end HTTP checks (cookies, privacy between visitors, limits, scam shield)
+        run: python3 scripts/smoke_http.py http://localhost:8000
 
-      - name: Tear down container
+      - name: Show logs if anything failed
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down
         if: always()
         run: docker compose down -v

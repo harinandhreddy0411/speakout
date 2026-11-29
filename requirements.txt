@@ -1,4 +1,5 @@
-# Exact versions this project was tested with (Python 3.12).
+# Exact versions this project was tested with (Python 3.12), so a new upstream release cannot
+# break the build on judging day.
 fastapi==0.165.0
 uvicorn==0.54.0
 pydantic==2.14.4
@@ -8,6 +9,4 @@ pdfplumber==0.11.10
 reportlab==5.0.1
 edge-tts==7.3.1
 tzdata==2026.6
-# test tools (the suite also runs inside the container: docker compose exec speakout pytest)
-pytest==9.2.0
 httpx==0.29.0

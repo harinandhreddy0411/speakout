@@ -21,30 +21,61 @@ lookups; the sender header is optional because a web page cannot read it.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+import unicodedata
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-VERDICT_HIGH = "HIGH RISK — LIKELY SCAM"
-VERDICT_SUSPICIOUS = "SUSPICIOUS — VERIFY FIRST"
-VERDICT_NONE = "NO RED FLAGS FOUND — NOT A GUARANTEE"
+from app.i18n import signal_label, t
 
 STRONG = "strong"
 WEAK = "weak"
+MAX_TEXT_CHARS = 2000
 
 
 @dataclass
 class ScamResult:
     verdict: str
+    verdict_key: str  # "red" | "cant"
     risk_score: int
     reasons: list[str]
     spoken_warning: str
+    highlights: list[dict[str, object]] = field(default_factory=list)
+    language_note: str | None = None
+    code: str = ""
 
 
 @dataclass(frozen=True)
 class Signal:
     id: str
     strength: str
-    reason: str
+    start: int = 0
+    end: int = 0
+    text: str = ""
+
+
+_ZERO_WIDTH = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+
+
+def clean_text(text: str) -> str:
+    """Normalise look-alike characters and strip invisible ones before any rule runs."""
+
+    text = unicodedata.normalize("NFKC", text or "")
+    text = _ZERO_WIDTH.sub("", text)
+    return re.sub(r"[ \t\r\f\v]+", " ", text).strip()[:MAX_TEXT_CHARS]
+
+
+_SECOND_LEVEL = {"co", "com", "org", "net", "gov", "ac", "edu", "nic", "bank"}
+
+
+def registered_domain(host: str) -> str:
+    """Approximate registrable domain (no public-suffix list): example.co.in -> example.co.in."""
+
+    labels = host.lower().strip(".").split(".")
+    if len(labels) <= 2:
+        return ".".join(labels)
+    if len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
 
 
 # --------------------------------------------------------------------------- links
@@ -100,12 +131,12 @@ URL_RE = re.compile(
 )
 
 
-def _extract_links(text: str) -> list[str]:
-    links = []
+def _extract_links(text: str) -> list[tuple[str, int, int]]:
+    links: list[tuple[str, int, int]] = []
     for match in URL_RE.finditer(text):
         raw = match.group(0).rstrip(".,;:!?)'\"]")
-        if raw and raw not in links:
-            links.append(raw)
+        if raw and all(raw != existing[0] for existing in links):
+            links.append((raw, match.start(), match.start() + len(raw)))
     return links
 
 
@@ -143,33 +174,29 @@ def _link_signals(text: str) -> tuple[list[Signal], list[str]]:
     official_hosts: list[str] = []
     text_brands = _brands_named_in_text(text.lower())
 
-    for link in _extract_links(text):
+    for link, start, end in _extract_links(text):
         parts = urlsplit(link if "://" in link else "http://" + link)
         host = (parts.hostname or "").lower().rstrip(".")
         if not host:
             continue
         path_query = f"{parts.path}?{parts.query}".lower()
 
+        def sig(sig_id: str, strength: str) -> Signal:
+            return Signal(sig_id, strength, start, end, link)
+
         if "@" in parts.netloc:
-            signals.append(Signal("userinfo_link", STRONG, "A link hides its real address behind an '@' trick"))
+            signals.append(sig("userinfo_link", STRONG))
             continue
         if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
-            signals.append(Signal("ip_link", STRONG, "A link points to a raw number address instead of a website name"))
+            signals.append(sig("ip_link", STRONG))
             continue
-        if "xn--" in host:
-            signals.append(Signal("punycode_link", STRONG, "A link uses look-alike foreign letters in its website name"))
+        if "xn--" in host or any(ord(ch) > 127 for ch in host):
+            signals.append(sig("punycode_link", STRONG))
             continue
 
-        host_brands = _brands_named_in_host(host)
-        impersonated = [b for b in host_brands if not _is_official_for(host, b)]
+        impersonated = [b for b in _brands_named_in_host(host) if not _is_official_for(host, b)]
         if impersonated:
-            signals.append(
-                Signal(
-                    "brand_lookalike",
-                    STRONG,
-                    f"The link {host} pretends to be {impersonated[0].upper()} but is not its official website",
-                )
-            )
+            signals.append(sig("lookalike", STRONG))
             continue
 
         if _is_official_anywhere(host):
@@ -177,23 +204,16 @@ def _link_signals(text: str) -> tuple[list[Signal], list[str]]:
             continue
 
         if host in SHORTENERS:
-            signals.append(Signal("short_link", WEAK, "The message uses a shortened link that hides where it leads"))
+            signals.append(sig("short_link", WEAK))
             continue
 
-        tld = host.rsplit(".", 1)[-1]
-        if tld in SUSPICIOUS_TLDS:
-            signals.append(Signal("odd_tld", WEAK, f"The link ends in .{tld}, which scam links often use"))
+        if host.rsplit(".", 1)[-1] in SUSPICIOUS_TLDS:
+            signals.append(sig("odd_tld", WEAK))
         if any(word in host or word in path_query for word in LINK_WORDS):
-            signals.append(Signal("link_login_words", WEAK, "The link asks you to verify, update or log in on an unfamiliar site"))
+            signals.append(sig("link_login_words", WEAK))
         for brand in text_brands:
             if not _is_official_for(host, brand):
-                signals.append(
-                    Signal(
-                        "brand_link_mismatch",
-                        WEAK,
-                        f"The message names {brand.upper()} but its link goes to a different website ({host})",
-                    )
-                )
+                signals.append(sig("brand_link_mismatch", WEAK))
                 break
     return signals, official_hosts
 
@@ -306,138 +326,188 @@ _REFUND_LURE_RE = re.compile(
     re.IGNORECASE,
 )
 
-PERSONAL_MOBILE_HEADER_RE = re.compile(r"^(\+91|91|0)?[6-9]\d{9}$")
 DLT_HEADER_RE = re.compile(r"^[A-Z]{2}-[A-Z0-9]{4,8}(-[PSTG])?$", re.IGNORECASE)
 
-_SECRET_REASON = "Asks you to share a code, PIN or password, which no bank or company ever asks for"
+
+
+_DOC_ASK_RE = re.compile(
+    r"\b(?:send|share|whatsapp|upload|submit|forward)\b[^.!?\n]{0,35}?\b(?:aadhaar|aadhar|pan\s*card|passport|selfie|bank\s+statement|account\s+number|card\s+number|photo\s+id)\b",
+    re.IGNORECASE,
+)
+_LOAN_LURE_RE = re.compile(
+    r"\b(?:instant|pre[- ]?approved|easy)\s+loan\b|\bloan\b[^.!?\n]{0,40}?\b(?:approved|sanctioned)\b[^.!?\n]{0,40}?\b(?:no|without)\s+(?:documents?|cibil|credit\s+(?:check|score)|collateral)\b|"
+    r"\b(?:no|without)\s+(?:documents?|cibil|credit\s+(?:check|score))\b",
+    re.IGNORECASE,
+)
+_STOCK_TIPS_RE = re.compile(
+    r"\bsure[- ]?shot\b|\b(?:stock|share|trading|ipo|crypto|options?)\s+tips?\b|\bjoin\b[^.!?\n]{0,25}?\b(?:whatsapp|telegram)\b[^.!?\n]{0,20}?\b(?:group|channel)\b|\bvip\s+(?:group|tips)\b",
+    re.IGNORECASE,
+)
+_MONEY_URGENT_RE = re.compile(
+    r"\b(?:urgent(?:ly)?|emergency)\b[^.!?\n]{0,60}?\b(?:send|transfer)\b[^.!?\n]{0,30}?(?:rs\.?|₹|\d{3,})|"
+    r"\b(?:send|transfer)\b[^.!?\n]{0,30}?(?:rs\.?|₹)\s*\d[\d,]*[^.!?\n]{0,40}?\b(?:urgent(?:ly)?|emergency|will\s+(?:return|pay\s+back))\b|"
+    r"\b(?:this\s+is\s+my\s+new\s+number|save\s+this\s+(?:new\s+)?number|changed\s+my\s+number|lost\s+my\s+phone)\b",
+    re.IGNORECASE,
+)
+_PARCEL_FEE_RE = re.compile(
+    r"\b(?:parcel|courier|package|shipment)\b[^.!?\n]{0,60}?\b(?:held|stuck|seized|customs|pending\s+delivery|returned)\b[^.!?\n]{0,60}?\b(?:pay|fee|charges?)\b|"
+    r"\b(?:pay|fee|charges?)\b[^.!?\n]{0,40}?\b(?:release|clear(?:ance)?)\b[^.!?\n]{0,25}?\b(?:parcel|courier|package)\b",
+    re.IGNORECASE,
+)
+_JOB_TASK_RE = re.compile(
+    r"\b(?:like|subscribe|rate|review)\b[^.!?\n]{0,30}?\b(?:videos?|youtube|hotels?|products?|reels?)\b[^.!?\n]{0,40}?\b(?:earn|paid?|income|commission)\b",
+    re.IGNORECASE,
+)
+_REFUSAL_NEAR = re.compile(r"వద్దు|मत|नहीं|कभी|\bmat\b|\bnahi\b|\bnahin\b|\bkabhi\b|never|do not|don't|dont|\bnot\b", re.IGNORECASE)
 
 
 def _text_signals(text: str) -> list[Signal]:
     signals: list[Signal] = []
+    seen: set[str] = set()
 
-    def add(sig_id: str, strength: str, reason: str) -> None:
-        if not any(s.id == sig_id for s in signals):
-            signals.append(Signal(sig_id, strength, reason))
+    def add(sig_id: str, strength: str, m: re.Match[str]) -> None:
+        if sig_id in seen:
+            return
+        seen.add(sig_id)
+        signals.append(Signal(sig_id, strength, m.start(), m.end(), m.group(0)))
 
     for pattern in (_SHARE_RE, _ENTER_SECRET_RE):
         for m in pattern.finditer(text):
             if not _negated(text, m.start()):
-                add("secret_ask", STRONG, _SECRET_REASON)
+                add("secret_ask", STRONG, m)
     for pattern in (_ROMAN_ASK_RE, _HINDI_ASK_RE, _TELUGU_ASK_RE):
         for m in pattern.finditer(text):
-            gap = m.group(1)
-            if not re.search(r"mat|nahi|nahin|मत|नहीं|వద్దు|చెప్పకండి|కాదు", gap, re.IGNORECASE):
-                add("secret_ask", STRONG, _SECRET_REASON)
+            window = text[max(0, m.start() - 12): m.end() + 14]
+            if not _REFUSAL_NEAR.search(window):
+                add("secret_ask", STRONG, m)
     for m in _PIN_TO_RECEIVE_RE.finditer(text):
         if not _negated(text, m.start()):
-            add("pin_to_receive", STRONG, "Asks for a UPI PIN or approval 'to receive money'. You never need a PIN to receive money")
+            add("pin_to_receive", STRONG, m)
+    for m in _DOC_ASK_RE.finditer(text):
+        if not _negated(text, m.start()):
+            add("doc_ask", STRONG, m)
 
     for m in _FEE_RE.finditer(text):
         before = text[max(0, m.start() - 12):m.start()].lower()
         after = text[m.end():m.end() + 16].lower()
         if re.search(r"\b(?:no|zero|nil|without|free)\s*$", before) or re.search(r"waived|nil|zero", after):
             continue
-        add("advance_fee", STRONG, "Demands an upfront fee, a classic advance-fee scam")
+        add("advance_fee", STRONG, m)
 
-    if _REMOTE_RE.search(text):
-        add("remote_access", STRONG, "Asks you to install a remote-access app or share your screen")
-    if _APK_RE.search(text):
-        add("apk_install", STRONG, "Asks you to install an app file (APK) from outside the Play Store")
-    if _AUTHORITY_RE.search(text) and _THREAT_RE.search(text):
-        add("official_threat", STRONG, "Claims to be an official and threatens you with arrest or legal action")
-    if _INJECTION_RE.search(text):
-        add("ai_directed", STRONG, "Contains text written to trick an AI checker into rating it safe")
+    for sig_id, pattern in (("remote_access", _REMOTE_RE), ("apk_install", _APK_RE), ("ai_directed", _INJECTION_RE)):
+        m = pattern.search(text)
+        if m:
+            add(sig_id, STRONG, m)
+    authority, threat = _AUTHORITY_RE.search(text), _THREAT_RE.search(text)
+    if authority and threat:
+        add("official_threat", STRONG, authority)
 
-    if _URGENCY_RE.search(text):
-        add("urgency", WEAK, "Pressures you to act immediately")
-    if _UTILITY_RE.search(text):
-        add("utility_threat", WEAK, "Threatens to cut off electricity, gas or a connection")
-    if _CALLBACK_RE.search(text):
-        add("callback_number", WEAK, "Tells you to call or message a mobile number")
-    if _KYC_RE.search(text) and _KYC_ACTION_RE.search(text) and not _KYC_DONE_RE.search(text):
-        add("kyc_pretext", WEAK, "Uses a KYC or account-update excuse")
-    if _WINDFALL_RE.search(text):
-        add("windfall", WEAK, "Promises a prize, reward points or a windfall")
-    if _TOO_GOOD_RE.search(text):
-        add("too_good", WEAK, "Promises easy money or guaranteed returns")
-    if _REFUND_LURE_RE.search(text):
-        add("refund_lure", WEAK, "Dangles a refund you must claim through a link or UPI")
+    for sig_id, pattern in (
+        ("urgency", _URGENCY_RE),
+        ("utility_threat", _UTILITY_RE),
+        ("callback_number", _CALLBACK_RE),
+        ("windfall", _WINDFALL_RE),
+        ("too_good", _TOO_GOOD_RE),
+        ("refund_lure", _REFUND_LURE_RE),
+        ("loan_lure", _LOAN_LURE_RE),
+        ("stock_tips", _STOCK_TIPS_RE),
+        ("money_urgent", _MONEY_URGENT_RE),
+        ("parcel_fee", _PARCEL_FEE_RE),
+        ("job_task", _JOB_TASK_RE),
+    ):
+        m = pattern.search(text)
+        if m:
+            add(sig_id, WEAK, m)
+    kyc = _KYC_RE.search(text)
+    if kyc and _KYC_ACTION_RE.search(text) and not _KYC_DONE_RE.search(text):
+        add("kyc_pretext", WEAK, kyc)
     return signals
 
 
 # --------------------------------------------------------------------------- output
 
-_SPOKEN = {
-    "en": {
-        "high": "Warning. This message looks like a scam. {reason}. Do not click any link, call any number in it, or share any code or PIN. Check with your bank using the number printed on your card.",
-        "suspicious": "I am not sure about this message. {reason}. Do not click links or share codes. Check with the bank or company using a number you already trust.",
-        "none": "I found no clear red flags, but that does not mean the message is safe. I cannot see who really sent it or where a link really goes. If it asks for money or a code, check with the company using a number you trust.",
-    },
-    "hi": {
-        "high": "चेतावनी। यह संदेश धोखाधड़ी जैसा लगता है। किसी लिंक पर क्लिक न करें, इसमें दिए नंबर पर कॉल न करें, और कोई कोड या पिन साझा न करें। अपने कार्ड पर छपे नंबर से बैंक से पूछें।",
-        "suspicious": "मुझे इस संदेश पर पक्का भरोसा नहीं है। लिंक न खोलें और कोड साझा न करें। जिस नंबर पर आपको भरोसा है, उससे बैंक या कंपनी से पूछें।",
-        "none": "मुझे कोई साफ़ खतरे का संकेत नहीं मिला, लेकिन इसका मतलब यह नहीं कि संदेश सुरक्षित है। मैं नहीं देख सकता कि इसे असल में किसने भेजा या लिंक कहाँ जाता है। पैसे या कोड माँगे तो भरोसे के नंबर से कंपनी से पूछें।",
-    },
-    "te": {
-        "high": "హెచ్చరిక. ఈ సందేశం మోసంలా ఉంది. ఏ లింక్‌పై క్లిక్ చేయవద్దు, అందులోని నంబర్‌కు కాల్ చేయవద్దు, ఏ కోడ్ లేదా పిన్ చెప్పవద్దు. మీ కార్డుపై ఉన్న నంబర్‌తో బ్యాంకును అడగండి.",
-        "suspicious": "ఈ సందేశం గురించి నాకు నమ్మకం లేదు. లింక్‌లు తెరవవద్దు, కోడ్‌లు చెప్పవద్దు. మీరు నమ్మే నంబర్‌తో బ్యాంక్ లేదా కంపెనీని అడగండి.",
-        "none": "స్పష్టమైన ప్రమాద సంకేతాలు కనబడలేదు, కానీ సందేశం సురక్షితమని కాదు. దీన్ని నిజంగా ఎవరు పంపారో, లింక్ ఎక్కడికి వెళ్తుందో నేను చూడలేను. డబ్బు లేదా కోడ్ అడిగితే, మీరు నమ్మే నంబర్‌తో కంపెనీని అడగండి.",
-    },
-}
+# my signal id -> the id of its translated label in app.i18n.SIGNAL_LABELS
+_LABEL_ID = {"secret_ask": "otp_ask", "advance_fee": "payment", "remote_access": "remote", "official_threat": "impersonation",
+             "callback_number": "callback", "kyc_pretext": "pretext", "sender_mobile": "sender", "brand_link_mismatch": "link",
+             "money_urgent": "money_urgent"}
+
+_INDIC = re.compile(r"[\u0900-\u097F\u0C00-\u0C7F\u0B80-\u0BFF\u0C80-\u0CFF\u0980-\u09FF]")
+_LETTER = re.compile(r"[^\W\d_]")
+SENDER_MOBILE = re.compile(r"^\+?(?:91)?[\s-]?[6-9]\d{4}[\s-]?\d{5}$")
+DLT_HEADER_RE = re.compile(r"^[A-Z]{2}-[A-Z0-9]{4,8}(-[PSTG])?$", re.IGNORECASE)
+
+
+def _is_mostly_non_latin(text: str) -> bool:
+    letters = _LETTER.findall(text)
+    if not letters:
+        return False
+    return sum(1 for ch in letters if _INDIC.match(ch)) / len(letters) >= 0.3
+
+
+def _excerpt(sig: Signal) -> str:
+    text = re.sub(r"\s+", " ", sig.text).strip()
+    return text if len(text) <= 60 else text[:57] + "..."
 
 
 def analyze_sms(text: str, sender_header: str = "", lang: str = "en") -> ScamResult:
-    text = text or ""
+    lang = lang if lang in ("en", "hi", "te") else "en"
+    cleaned = clean_text(text)
+
+    link_signals, official_hosts = _link_signals(cleaned)
+    signals = _text_signals(cleaned) + link_signals
+
     header = (sender_header or "").strip()
+    if header and SENDER_MOBILE.match(header):
+        brand = _brands_named_in_text(cleaned.lower())
+        signals.append(Signal("sender_brand", STRONG, 0, 0, header) if brand else Signal("sender_mobile", WEAK, 0, 0, header))
 
-    link_signals, official_hosts = _link_signals(text)
-    signals = _text_signals(text) + link_signals
-
-    if header and PERSONAL_MOBILE_HEADER_RE.match(header.replace(" ", "")):
-        if _brands_named_in_text(text.lower()):
-            signals.append(
-                Signal("sender_mobile_brand", STRONG, "Claims to be a bank or company but came from an ordinary mobile number")
-            )
-        else:
-            signals.append(Signal("sender_mobile", WEAK, "Came from an ordinary mobile number, not a registered sender name"))
-
-    strong = [s for s in signals if s.strength == STRONG]
+    strong_ids = {s.id for s in signals if s.strength == STRONG}
     weak_ids = {s.id for s in signals if s.strength == WEAK}
+    is_red = bool(strong_ids) or len(weak_ids) >= 2
 
-    if strong or len(weak_ids) >= 2:
-        level = "high"
-    elif len(weak_ids) == 1:
-        level = "suspicious"
+    first: dict[str, Signal] = {}
+    for s in sorted(signals, key=lambda s: (s.strength != STRONG, s.start)):
+        first.setdefault(s.id, s)
+    kinds = list(first)
+
+    def label(sig_id: str) -> str:
+        return signal_label(lang, _LABEL_ID.get(sig_id, sig_id))
+
+    reasons = [f"{label(k)} — “{_excerpt(first[k])}”" if first[k].text else label(k) for k in kinds]
+
+    if is_red:
+        code = "red"
+        key = "red"
+        risk = min(100, 75 + 5 * max(0, len(kinds) - 1) + (5 if len(strong_ids) > 1 else 0))
+        spoken = t_("scam_red", lang, reason="; ".join(label(k) for k in kinds[:2]))
+        verdict = t_("verdict_red", lang)
     else:
-        level = "none"
-
-    ordered = strong + [s for s in signals if s.strength == WEAK]
-    reasons = [s.reason for s in ordered]
-
-    if level == "high":
-        if strong:
-            score = min(100, 70 + 8 * (len(strong) - 1) + 4 * len(weak_ids))
-        else:
-            score = min(100, 55 + 5 * (len(weak_ids) - 2))
-        verdict = VERDICT_HIGH
-    elif level == "suspicious":
-        score = 30
-        verdict = VERDICT_SUSPICIOUS
-    else:
-        score = 0
-        verdict = VERDICT_NONE
-        reasons.append("No known scam pattern was found. That is not a guarantee: this check cannot see who really sent the message.")
+        key = "cant"
+        has_otp = bool(re.search(r"\botp\b|one[- ]time|ఓటీపీ|ओटीपी", cleaned, re.IGNORECASE))
+        code = "weak_only" if weak_ids else ("otp" if has_otp else "none")
+        risk = {"otp": 40, "weak_only": 35}.get(code, 30)
+        reasons.append(t_({"otp": "scam_why_otp", "weak_only": "scam_why_weak_only"}.get(code, "scam_why_no_model"), lang))
+        reason_text = "; ".join(label(k) for k in kinds[:2]) or t_("scam_no_reason", lang)
+        spoken = t_("scam_cant", lang, reason=reason_text)
+        verdict = t_("verdict_cant", lang)
 
     if official_hosts:
-        reasons.append(
-            f"The link goes to {official_hosts[0]}, which matches an official site. Scammers can still copy real messages, so verify first."
-        )
-    if header and DLT_HEADER_RE.match(header):
-        reasons.append("The sender name has a registered-header format, but scammers can misuse registered headers too, so this is not proof.")
+        reasons.append(f"{official_hosts[0]} matches an official website, but scammers can copy real messages: verify first.")
 
-    spoken_lang = lang if lang in _SPOKEN else "en"
-    template = _SPOKEN[spoken_lang][level]
-    first_reason = reasons[0].rstrip(".") if reasons else ""
-    spoken = template.format(reason=first_reason) if "{reason}" in template else template
+    note = t_("scam_non_english", lang) if _is_mostly_non_latin(cleaned) else None
+    if note:
+        reasons.append(note)
+        if not is_red:
+            spoken = f"{note} {spoken}"
 
-    return ScamResult(verdict=verdict, risk_score=score, reasons=reasons, spoken_warning=spoken)
+    highlights = [
+        {"id": s.id, "strength": s.strength, "start": s.start, "end": s.end, "text": s.text}
+        for s in sorted(signals, key=lambda s: (s.start, s.id))
+        if s.end > s.start
+    ]
+    return ScamResult(verdict=verdict, verdict_key=key, risk_score=risk, reasons=reasons, spoken_warning=spoken,
+                      highlights=highlights, language_note=note, code=code)
+
+
+def t_(key: str, lang: str, **fields: object) -> str:
+    return t(lang, key, **fields)
