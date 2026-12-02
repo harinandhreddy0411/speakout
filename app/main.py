@@ -1,19 +1,20 @@
+from datetime import date as date_type
+from decimal import Decimal
+from dataclasses import asdict
 import os
 import re
 import secrets
-from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.db import IST, ist_now, ist_today
-from app.db import RealBillProtectedError
 from app.i18n import t
 from app.limits import SlidingWindowLimiter
 from app.money import format_inr, paise_to_display, spoken_amount
@@ -24,7 +25,6 @@ from app.pdf_service import (
     generate_sample_locked_pdf,
     parse_uploaded_statement,
 )
-from app.scam_detector import analyze_sms
 from app.sessions import COOKIE_NAME, SID_RE, RateLimited, SessionRegistry, Visitor
 from app.tts_service import synthesize_speech
 
@@ -52,22 +52,8 @@ LIMITERS: dict[str, SlidingWindowLimiter] = {
     "stt": SlidingWindowLimiter(20, 60),
     "upload": SlidingWindowLimiter(6, 60),
     "sample": SlidingWindowLimiter(10, 60),
-    "scam": SlidingWindowLimiter(30, 60),
-    "billers": SlidingWindowLimiter(20, 60),
     "write": SlidingWindowLimiter(60, 60),
 }
-
-# Sample amounts for the "demo billers" screen. These are NOT live Bharat Connect (BBPS) data.
-DEMO_BILLER_CATALOG: dict[str, dict[str, Any]] = {
-    "icici": {"biller_name": "ICICI Amazon Pay Credit Card", "bill_type": "CREDIT_CARD", "category": "CREDIT_CARD", "total_due_paise": 8940_00, "min_due_paise": 895_00, "days_until_due": 5},
-    "axis": {"biller_name": "Axis Bank ACE Credit Card", "bill_type": "CREDIT_CARD", "category": "CREDIT_CARD", "total_due_paise": 5280_00, "min_due_paise": 530_00, "days_until_due": 7},
-    "kotak": {"biller_name": "Kotak League Platinum Card", "bill_type": "CREDIT_CARD", "category": "CREDIT_CARD", "total_due_paise": 4360_00, "min_due_paise": 440_00, "days_until_due": 6},
-    "tatacapital": {"biller_name": "Tata Capital", "item_name": "Tata Capital Home Appliance Loan", "bill_type": "LOAN", "category": "LOAN", "total_due_paise": 2450_00, "min_due_paise": 2450_00, "total_months": 12, "paid_months": 7, "days_until_due": 5},
-    "tatapower": {"biller_name": "Tata Power Electricity", "bill_type": "UTILITY", "category": "UTILITY", "total_due_paise": 3420_00, "min_due_paise": 3420_00, "days_until_due": 3},
-    "airtel": {"biller_name": "Airtel Postpaid Mobile", "bill_type": "UTILITY", "category": "UTILITY", "total_due_paise": 1199_00, "min_due_paise": 1199_00, "days_until_due": 4},
-    "jio": {"biller_name": "JioFiber Broadband", "bill_type": "UTILITY", "category": "UTILITY", "total_due_paise": 999_00, "min_due_paise": 999_00, "days_until_due": 6},
-}
-
 
 class VoiceTurnRequest(BaseModel):
     session_id: str = Field(default="default-session", min_length=1, max_length=128)
@@ -96,17 +82,50 @@ class ResetRequest(BaseModel):
     lang: str = Field(default="en", pattern="^(en|hi|te)$")
 
 
-class ScamCheckRequest(BaseModel):
-    text: str = Field(min_length=3, max_length=2000)
-    sender_header: str = Field(default="", max_length=64)
-    lang: str = Field(default="en", pattern="^(en|hi|te)$")
+Rupees = Annotated[Decimal, Field(gt=0, le=Decimal("10000000"), decimal_places=2)]
 
 
-class BbpsFetchRequest(BaseModel):
-    biller_key: str = Field(min_length=2, max_length=32)
-    mobile_number: str = Field(pattern=r"^[6-9]\d{9}$")
-    identifier_last4: str = Field(pattern=r"^\d{4}$")
-    lang: str = Field(default="en", pattern="^(en|hi|te)$")
+class BillIn(BaseModel):
+    name: str = Field(min_length=2, max_length=40)
+    bill_type: Literal["CREDIT_CARD", "UTILITY"]
+    last4: str = Field(pattern=r"^\d{4}$")
+    total_due: Rupees
+    min_due: Rupees | None = None
+    due_date: date_type
+
+    @model_validator(mode="after")
+    def _check(self) -> "BillIn":
+        if self.bill_type == "UTILITY" or self.min_due is None:
+            self.min_due = self.total_due
+        if self.min_due > self.total_due:
+            raise ValueError("Minimum due cannot be more than the total due")
+        return self
+
+
+class EmiIn(BaseModel):
+    kind: Literal["card", "loan"]
+    card_bill_id: int | None = None
+    lender: str | None = Field(default=None, max_length=40)
+    item: str = Field(min_length=2, max_length=40)
+    monthly: Rupees
+    total_months: int = Field(ge=1, le=120)
+    paid_months: int = Field(ge=0, le=120)
+    due_date: date_type
+
+    @model_validator(mode="after")
+    def _check(self) -> "EmiIn":
+        if self.paid_months >= self.total_months:
+            raise ValueError("Months already paid must be less than the total months")
+        if self.kind == "card" and not self.card_bill_id:
+            raise ValueError("Choose the credit card this EMI is on")
+        if self.kind == "loan" and len((self.lender or "").strip()) < 2:
+            raise ValueError("Enter the lender's name")
+        return self
+
+
+def _paise(amount: Decimal) -> int:
+    return int((amount * 100).to_integral_value())
+
 
 
 class TtsRequest(BaseModel):
@@ -254,7 +273,6 @@ def health_check() -> dict[str, Any]:
             if sarvam_enabled
             else "Browser Web Speech API (en-IN / hi-IN / te-IN) + 5-Alt Domain Reranker",
             "tts_primary": "edge-tts (unofficial endpoint; 6s timeout, cache, circuit breaker) -> browser voice fallback",
-            "demo_billers_mode": "Demo billers: fixed sample amounts, not live Bharat Connect (BBPS) data",
             "sarvam_api": "Configured" if sarvam_enabled else "Key not set — running in zero-key local/browser mode",
         },
     }
@@ -315,100 +333,6 @@ def reset_session(request: Request, payload: ResetRequest) -> dict[str, Any]:
     return {"status": "reset", "spoken_confirmation": t(payload.lang, "session_reset"), "ledger": _build_ledger_payload(visitor.repo)}
 
 
-@app.get("/api/bbps/billers")
-def list_demo_billers() -> dict[str, Any]:
-    items = [
-        {
-            "biller_key": key,
-            "biller_name": cfg.get("item_name") or cfg["biller_name"],
-            "category": cfg["category"],
-            "bill_type": cfg["bill_type"],
-        }
-        for key, cfg in DEMO_BILLER_CATALOG.items()
-    ]
-    return {
-        "mode": "DEMO_BILLERS",
-        "notice": "Demo billers use fixed sample amounts. They are not live Bharat Connect (BBPS) data. A production version would connect through an RBI/NPCI-licensed operator.",
-        "billers": items,
-    }
-
-
-@app.post("/api/bbps/fetch-bill")
-def fetch_demo_bill(request: Request, payload: BbpsFetchRequest) -> dict[str, Any]:
-    _limit(request, "billers")
-    visitor = _visitor(request)
-    repo, fsm = visitor.repo, visitor.fsm
-
-    key = payload.biller_key.strip().lower()
-    if key not in DEMO_BILLER_CATALOG:
-        raise HTTPException(status_code=404, detail=f"Biller '{key}' is not one of the demo billers.")
-
-    cfg = DEMO_BILLER_CATALOG[key]
-    due_date = (ist_today() + timedelta(days=cfg["days_until_due"])).isoformat()
-
-    if cfg["bill_type"] == "LOAN":
-        saved_loan = repo.upsert_bbps_loan(
-            lender_name=cfg["biller_name"],
-            item_name=cfg["item_name"],
-            monthly_amount_paise=cfg["total_due_paise"],
-            total_months=cfg["total_months"],
-            paid_months=cfg["paid_months"],
-            due_date=due_date,
-            account_last4=payload.identifier_last4,
-        )
-        fsm.invalidate_pending_for_entity("loan_emi", saved_loan["id"])
-        return {
-            "mode": "DEMO_BILLERS",
-            "entity_kind": "loan_emi",
-            "bill": {
-                "id": saved_loan["id"],
-                "biller_key": key,
-                "biller_name": f"{saved_loan['lender_name']} — {saved_loan['item_name']}",
-                "bill_type": "LOAN",
-                "account_last4": payload.identifier_last4,
-                "total_due": saved_loan["monthly_amount"],
-                "due_date": saved_loan["due_date"],
-            },
-            "loan": saved_loan,
-            "spoken_confirmation": t(
-                payload.lang, "demo_loan_linked",
-                item=saved_loan["item_name"], lender=saved_loan["lender_name"],
-                months=saved_loan["remaining_months"], amt=spoken_amount(saved_loan["monthly_amount_paise"], payload.lang),
-            ),
-            "notice": "Demo loan with a fixed sample amount (not live Bharat Connect data).",
-        }
-
-    try:
-        saved = repo.upsert_bbps_bill(
-            biller_name=cfg["biller_name"],
-            biller_key=key,
-            bill_type=cfg["bill_type"],
-            account_last4=payload.identifier_last4,
-            total_due_paise=cfg["total_due_paise"],
-            min_due_paise=cfg["min_due_paise"],
-            due_date=due_date,
-        )
-    except RealBillProtectedError:
-        raise HTTPException(
-            status_code=409,
-            detail="You already have a bill for this biller from an uploaded statement. "
-            "Press Reset demo first if you want the simulated sandbox bill instead.",
-        )
-    fsm.invalidate_pending_for_entity("bill", saved["id"])
-
-    return {
-        "mode": "DEMO_BILLERS",
-        "entity_kind": "bill",
-        "bill": saved,
-        "spoken_confirmation": t(
-            payload.lang, "demo_bill_linked",
-            biller=saved["biller_name"], last4=saved["account_last4"],
-            amt=spoken_amount(saved["total_due_paise"], payload.lang), due=saved["due_date"],
-        ),
-        "notice": "Demo biller with a fixed sample amount (not live Bharat Connect data).",
-    }
-
-
 @app.post("/api/voice/turn")
 def voice_turn(request: Request, payload: VoiceTurnRequest) -> dict[str, Any]:
     _limit(request, "turn")
@@ -462,11 +386,100 @@ def dismiss_handoff(request: Request, payload: DismissHandoffRequest) -> dict[st
     _visitor(request).fsm.clear_session_handoff(payload.session_id)
     return {"status": "cleared"}
 
+# ------------------------------------------------------------ the person's own cards, bills and EMIs
+def _ledger_reply(visitor: Visitor) -> dict[str, Any]:
+    return {"ok": True, "ledger": _build_ledger_payload(visitor.repo)}
 
-@app.post("/api/scam/check")
-def check_scam(request: Request, payload: ScamCheckRequest) -> dict[str, Any]:
-    _limit(request, "scam")
-    return asdict(analyze_sms(payload.text, payload.sender_header, payload.lang))
+
+@app.post("/api/bills")
+def create_bill(request: Request, payload: BillIn) -> dict[str, Any]:
+    _limit(request, "write")
+    visitor = _visitor(request)
+    visitor.repo.add_bill(payload.name.strip(), payload.bill_type, payload.last4, _paise(payload.total_due),
+                          _paise(payload.min_due), payload.due_date.isoformat())
+    return _ledger_reply(visitor)
+
+
+@app.put("/api/bills/{bill_id}")
+def edit_bill(request: Request, bill_id: int, payload: BillIn) -> dict[str, Any]:
+    _limit(request, "write")
+    visitor = _visitor(request)
+    row = visitor.repo.update_bill(bill_id, payload.name.strip(), payload.bill_type, payload.last4,
+                                   _paise(payload.total_due), _paise(payload.min_due), payload.due_date.isoformat())
+    if row is None:
+        raise HTTPException(status_code=404, detail="That bill no longer exists.")
+    visitor.fsm.invalidate_pending_for_entity("bill", bill_id)
+    return _ledger_reply(visitor)
+
+
+@app.delete("/api/bills/{bill_id}")
+def remove_bill(request: Request, bill_id: int) -> dict[str, Any]:
+    _limit(request, "write")
+    visitor = _visitor(request)
+    if not visitor.repo.delete_bill(bill_id):
+        raise HTTPException(status_code=404, detail="That bill no longer exists.")
+    visitor.fsm.invalidate_pending_for_entity("bill", bill_id)
+    return _ledger_reply(visitor)
+
+
+@app.post("/api/emis")
+def create_emi(request: Request, payload: EmiIn) -> dict[str, Any]:
+    _limit(request, "write")
+    visitor = _visitor(request)
+    try:
+        if payload.kind == "card":
+            visitor.repo.add_card_emi(payload.card_bill_id, payload.item.strip(), _paise(payload.monthly),
+                                      payload.total_months, payload.paid_months, payload.due_date.isoformat())
+        else:
+            visitor.repo.add_loan_emi((payload.lender or "").strip(), payload.item.strip(), _paise(payload.monthly),
+                                      payload.total_months, payload.paid_months, payload.due_date.isoformat())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return _ledger_reply(visitor)
+
+
+@app.put("/api/emis/{kind}/{emi_id}")
+def edit_emi(request: Request, kind: Literal["card", "loan"], emi_id: int, payload: EmiIn) -> dict[str, Any]:
+    _limit(request, "write")
+    visitor = _visitor(request)
+    try:
+        if kind == "card":
+            if payload.kind != "card":
+                raise HTTPException(status_code=422, detail="A card EMI must stay on a credit card.")
+            ok = visitor.repo.update_card_emi(emi_id, payload.card_bill_id, payload.item.strip(), _paise(payload.monthly),
+                                              payload.total_months, payload.paid_months, payload.due_date.isoformat())
+        else:
+            if payload.kind != "loan":
+                raise HTTPException(status_code=422, detail="A loan EMI must stay a loan EMI.")
+            ok = visitor.repo.update_loan_emi(emi_id, (payload.lender or "").strip(), payload.item.strip(), _paise(payload.monthly),
+                                              payload.total_months, payload.paid_months, payload.due_date.isoformat())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if not ok:
+        raise HTTPException(status_code=404, detail="That EMI no longer exists.")
+    visitor.fsm.invalidate_pending_for_entity("loan_emi" if kind == "loan" else "bill", emi_id if kind == "loan" else payload.card_bill_id)
+    return _ledger_reply(visitor)
+
+
+@app.delete("/api/emis/{kind}/{emi_id}")
+def remove_emi(request: Request, kind: Literal["card", "loan"], emi_id: int) -> dict[str, Any]:
+    _limit(request, "write")
+    visitor = _visitor(request)
+    ok = visitor.repo.delete_card_emi(emi_id) if kind == "card" else visitor.repo.delete_loan_emi(emi_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="That EMI no longer exists.")
+    if kind == "loan":
+        visitor.fsm.invalidate_pending_for_entity("loan_emi", emi_id)
+    return _ledger_reply(visitor)
+
+
+@app.delete("/api/statements/{statement_id}")
+def remove_statement(request: Request, statement_id: int) -> dict[str, Any]:
+    _limit(request, "write")
+    visitor = _visitor(request)
+    if not visitor.repo.delete_statement(statement_id):
+        raise HTTPException(status_code=404, detail="That statement no longer exists.")
+    return _ledger_reply(visitor)
 
 
 def _unlock_response(parsed: dict[str, Any], lang: str, visitor: Visitor) -> dict[str, Any]:

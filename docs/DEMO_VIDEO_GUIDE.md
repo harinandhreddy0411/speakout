@@ -8,7 +8,7 @@ Practise the whole run twice before recording. Use Chrome, a quiet room, and spe
 2. Press **Reset demo** so the data is fresh, and close other tabs.
 3. Make the browser zoom 110-125% so the text is readable in the video. Window size 1280x720 or larger.
 4. Allow the microphone for the page. Do one test question and check you hear the spoken reply.
-5. Have these ready to paste (in a Notepad window): the scam text, and the bank reminder text (below).
+5. Decide the figures you will type into the EMI form so you do not hesitate on camera.
 6. Recording tool: **OBS Studio** (free) with *Desktop audio* and *Microphone* both on, or Windows **Win+G** (Game Bar) if you do not want to install anything. Check the sound of the first 10 seconds before you do the whole take.
 
 ## Shot list and what to say
@@ -18,18 +18,14 @@ Practise the whole run twice before recording. Use Chrome, a quiet room, and spe
 | 0:12-0:40 | Tap **Start**, mic | Say "What bills are due this week?" Let the spoken answer play. Point at the amounts and the spoken date (not a number string). |
 | 0:40-1:05 | Switch language | Say "Switch to Telugu", then "Naa TV EMI enni months pending undi?" It finds two EMIs and asks which. Say "the LG one". Show the Telugu answer: 4 months left. "It never guesses: two EMIs, so it asks." |
 | 1:05-1:45 | Payment | Say "Pay my BESCOM bill". It reads back biller, amount and date. Say "I do not confirm payment" and show it cancel: "a sentence that merely contains the words never pays." Ask again, say exactly **"Confirm pay"**. The QR appears. Point at the notice: "This is a demo link that pays Rs 1 to a test ID. Production goes through Bharat Connect." |
-| 1:45-2:10 | Scam Shield | Paste `Your SBI account will be blocked today. Update PAN: https://sbi-kyc-verify.in/update`. Show **red flags** and the reason "link imitates a bank". Then paste `HDFC Bank: Your card XX4821 statement is generated. Total Due Rs 14,820.00. Pay at https://www.hdfcbank.com/pay`. Show **could not verify**: "It never says safe." |
+| 1:45-2:10 | Add your own EMI | Tap **+ Add**, choose **EMI**. Type *Washing machine*, paid through *A loan or finance company*, lender *Bajaj Finserv*, monthly 2300, total 12 months, 4 paid, a due date. Point at "8 months left to pay", press **Save**: the new row appears. Say "How many months left on my washing machine EMI?" |
 | 2:10-2:30 | PDF Vault | Tap *Test with Sample Locked HDFC PDF* (password `HARI4821`). Download the large-print PDF and open it: "Every character is 22 point or larger." |
 | 2:30-2:50 | Repo / terminal or the deck's last slide | "One Docker command, no keys. If speech or voice services fail, it falls back to typing and browser voices. Code and live link in the description." |
 
-## Text to paste
-- Scam: `Your SBI account will be blocked today. Update PAN: https://sbi-kyc-verify.in/update`
-- Real-looking reminder: `HDFC Bank: Your card XX4821 statement is generated. Total Due Rs 14,820.00. Pay at https://www.hdfcbank.com/pay`
-
 ## Do not say (these are not true of this build)
 - "Zero retention" or "no data stored" (say: private session, deleted after 30 minutes or on Reset demo).
-- "Real payments", "live Bharat Connect", "works with every bank's PDF".
-- "Detects all scams" or "safe" (it never says safe).
+- "Real payments" or "live Bharat Connect" (the payment link is a demo), or "works with every bank's PDF".
+- "Connects to your bank" (you type your figures in, or upload a statement PDF).
 
 ## If something goes wrong while recording
 - No Telugu voice on your PC: the app shows the Telugu text and says no voice is installed. Say so on camera, or record the Telugu part on an Android phone and cut it in.

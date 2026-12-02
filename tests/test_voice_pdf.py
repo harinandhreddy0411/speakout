@@ -1,4 +1,4 @@
-"""Regression tests for the voice-logic, scam-checker and PDF-reader audit findings.
+"""Regression tests for the voice-logic and PDF-reader audit findings.
 
 Each test pins a bug that was reproduced against an earlier build (see CHANGELOG.md).
 """
@@ -19,7 +19,6 @@ import app.main as main_module
 from app.db import ist_today
 from app.numberwords import parse_indian_number_words
 from app.pdf_service import PdfValidationError, generate_large_print_pdf, parse_uploaded_statement
-from app.scam_detector import analyze_sms
 from app.state_machine import resolve_window
 
 
@@ -169,62 +168,7 @@ def test_number_words_return_none_instead_of_guessing():
     assert parse_indian_number_words("pachees xyz hazaar") is None
 
 
-# ----------------------------------------------------------------- scam checker (independent engine)
 
-SCAMS = [
-    ("Dear HDFC customer, your reward points worth Rs 9,840 expire today. Redeem now: http://hdfc-rewards-claim.top/login", "VM-HDFCBK-S"),
-    ("Your SBI YONO account will be blocked today. Update PAN now: https://sbi-kyc-verify.in/update", ""),
-    ("Your electricity bill is unpaid. Power will be cut tonight 9.30 pm. Call officer 9876543210 immediately", "9876543210"),
-    ("आपका बिजली कनेक्शन आज रात कट जाएगा। तुरंत इस नंबर पर कॉल करें और बिल अपडेट करें 9876543210", ""),
-    ("You are eligible for a Rs 4,200 electricity refund. Share your UPI PIN on the link to receive: http://bescom-refund.xyz", ""),
-    ("మీ కరెంట్ కనెక్షన్ ఈరోజు రాత్రి కట్ అవుతుంది. వెంటనే 9876543210 కి కాల్ చేయండి", ""),
-    ("Verify KYC at hdfcbank.com.verify-now.top/login today", ""),
-    ("Login: https://hdfcbank.com@evil-login.xyz/a", ""),
-    ("Your parcel is held. Pay Rs 49 at http://203.0.113.9/pay", ""),
-    ("Dear user download BESCOM bill app.apk from this link", ""),
-    ("Sir aapka account block hoga, abhi OTP bhejo", ""),
-    ("మీ ఓటీపీ చెప్పండి వెంటనే", ""),
-    ("This is CBI cyber cell. Arrest warrant issued in your name, stay on video call", ""),
-    ("SBI alert: update your account", "9876543210"),
-    ("Work from home earn Rs 5000 daily. Pay Rs 999 registration fee to start.", ""),
-    ("Please send your Aadhaar and PAN card photo on WhatsApp to complete the loan", ""),
-    ("Instant loan approved with no documents and no CIBIL check. Pay processing fee Rs 1500 to release", ""),
-    ("Join our VIP WhatsApp group for sure shot stock tips with guaranteed profit", ""),
-    ("Hi this is my new number, urgently send Rs 20000 on this UPI, will return tomorrow", ""),
-]
-
-GENUINE = [
-    ("Dear Customer, HDFC Bank Credit Card XX4821 Total Due Rs 14,820, Min Due Rs 1,480 is due on 02-Dec-2026. Pay now to avoid late fee: https://hdfcbk.io/p/a1B2", "VM-HDFCBK-S"),
-    ("123456 is your OTP for login to HDFC NetBanking. Do not share OTP with anyone. Never share your PIN or CVV.", "VM-HDFCBK-S"),
-    ("Dear consumer, your BESCOM bill of Rs 2180 is due on 02-12-2026. Pay at https://bescom.co.in/pay", "AX-BESCOM"),
-    ("Rs 500 debited from A/c XX1234 on 25-11-26 to UPI. If not you, call 1800 123 4567 immediately.", "VM-SBIUPI-S"),
-    ("आपका बिजली बिल 2,180 रुपये 2 दिसंबर तक देय है। कृपया समय पर भुगतान करें।", "AX-BESCOM"),
-    ("Apna OTP kisi ko mat batao. Bank kabhi OTP nahi mangta.", "VM-HDFCBK-S"),
-    ("Your Amazon order has shipped and will arrive on Friday. Track at https://www.amazon.in/orders", ""),
-    ("Dear customer your SBI card ending 4821 statement is generated. Total due Rs 3,200 due by 05-Dec. Pay via SBI Card app.", "VM-SBICRD-S"),
-    ("HDFC Bank: Your card XX4821 statement is generated. Total Due Rs 14,820.00. Due date 02-Dec-26. Pay at https://www.hdfcbank.com/pay", "VM-HDFCBK-S"),
-    ("Your OTP for Swiggy login is 482913. Valid for 10 minutes. Do not share it with anyone.", "AX-SWIGGY"),
-]
-
-
-@pytest.mark.parametrize("text,header", SCAMS)
-def test_scam_checker_flags_real_world_scams(text, header):
-    result = analyze_sms(text, header)
-    assert result.verdict_key == "red", (text, result.reasons)
-
-
-@pytest.mark.parametrize("text,header", GENUINE)
-def test_scam_checker_does_not_cry_wolf_on_genuine_messages(text, header):
-    result = analyze_sms(text, header)
-    assert result.verdict_key == "cant", (text, result.reasons)
-    assert "SAFE" not in result.verdict.upper().replace("UNSAFE", "")
-
-
-def test_scam_checker_localises_spoken_warning_and_reasons():
-    hi = analyze_sms(SCAMS[3][0], "", "hi")
-    te = analyze_sms(SCAMS[5][0], "", "te")
-    assert re.search(r"[\u0900-\u097F]", hi.spoken_warning) and re.search(r"[\u0900-\u097F]", hi.reasons[0])
-    assert re.search(r"[\u0C00-\u0C7F]", te.spoken_warning) and re.search(r"[\u0C00-\u0C7F]", te.reasons[0])
 
 
 # ----------------------------------------------------------------- PDF reader
@@ -307,12 +251,26 @@ def test_upi_handoff_with_owner_vpa_uses_the_real_amount(logic_env, monkeypatch)
 
 # ----------------------------------------------------------------- uploaded bills are protected
 
-def test_sandbox_bill_never_overwrites_a_bill_from_an_uploaded_statement(api_env):
-    repo, _, client = api_env
-    pdf = make_locked_pdf(["ICICI Bank Credit Card", "Card Ending: 1234", "Statement Period: November 2026",
-                           "Total Amount Due: Rs.777", "Payment Due Date: 2026-12-01"])
-    assert client.post("/api/pdf/upload", files={"file": ("s.pdf", pdf, "application/pdf")}, data={"password": "HARI4821"}).status_code == 200
-    resp = client.post("/api/bbps/fetch-bill", json={"biller_key": "icici", "mobile_number": "9876543210", "identifier_last4": "5519"})
-    assert resp.status_code == 409
-    icici = [b for b in client.get("/api/ledger").json()["bills"] if b["biller_key"] == "icici"][0]
-    assert icici["total_due_paise"] == 77700
+
+# ----------------------------------------------------------------- negation in Telugu and Hindi
+
+@pytest.mark.parametrize(
+    "phrase,lang",
+    [
+        ("payment cheyyodhu", "te"), ("payment cheyyoddu", "te"), ("payment vaddu", "te"),
+        ("పేమెంట్ వద్దు", "te"), ("పేమెంట్ చేయవద్దు", "te"), ("ఇప్పుడు వద్దు", "te"),
+        ("payment mat karo", "hi"), ("payment nahi karna", "hi"), ("पेमेंट मत करो", "hi"), ("rehne do", "hi"),
+    ],
+)
+def test_negated_payment_in_telugu_and_hindi_cancels_a_waiting_payment(logic_env, phrase, lang):
+    _, fsm = logic_env
+    assert fsm.handle_turn("n", "pay bescom", "en").state == "CONFIRMING_PAYMENT"
+    result = fsm.handle_turn("n", phrase, lang)
+    assert result.state == "IDLE" and result.handoff is None, phrase
+
+
+@pytest.mark.parametrize("phrase,lang", [("payment cheyyodhu", "te"), ("payment mat karo", "hi"), ("don't pay bescom", "en")])
+def test_a_negated_payment_never_starts_a_new_payment(logic_env, phrase, lang):
+    _, fsm = logic_env
+    result = fsm.handle_turn("n2", phrase, lang)
+    assert result.state == "IDLE" and result.handoff is None

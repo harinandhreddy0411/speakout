@@ -24,14 +24,19 @@ Please do these once before submitting.
 - [ ] On your Render URL, a spoken reply works. If edge-tts is blocked from Render's servers, replies must still arrive quickly (browser voice or text). `/health` → `dependencies`.
 - [ ] Open the link after it has been idle (cold start ~50 s) before judging, or use an uptime pinger.
 
-## 5. PDF (3 min)
+## 5. Adding your own data (3 min)
+- [ ] **+ Add** → Card or bill: save a card with paise (for example 8940.50). It appears at the top of the list; the summary total changes. Ask by voice about it.
+- [ ] **+ Add** → EMI: a loan EMI and a card EMI. "N months left" shows while typing. Edit one (pencil), delete one (bin, then confirm).
+- [ ] Try an invalid entry (3 digits for the last 4, a minimum above the total): a clear message appears.
+
+## 6. PDF (3 min)
 - [ ] Sample locked PDF with the wrong password → clear error. Correct password → statement loads; the download opens and the text is large.
 - [ ] **A real statement of yours**, redacted if you like → either it loads, or the message names what is missing. Tell me which, so a dedicated reader can be added.
 
-## 6. Review the translations (you)
+## 7. Review the translations (you)
 - [ ] Read the Telugu and Hindi strings in `app/i18n.py` and `static/app.js` (`UI_TEXT`). They were written carefully but not by a native speaker.
 
-## 7. Before you submit
+## 8. Before you submit
 - [ ] Repo is public, `docker-compose.yml` publishes a port, `.env.example` is present, the app starts without `.env`.
 - [ ] Optional: set `SPEAKOUT_DEMO_VPA` to your own test UPI id only on a machine you control.
 - [ ] Tag the version you submit: `git tag submitted`.

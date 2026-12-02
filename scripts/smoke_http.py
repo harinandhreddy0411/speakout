@@ -95,11 +95,16 @@ status, reset = a.json("POST", "/api/session/reset", {"lang": "en"})
 bescom_reset = next(x for x in reset["ledger"]["bills"] if x["biller_key"] == "bescom")
 check("reset restores the sample ledger", status == 200 and bescom_reset["status"] == "UNPAID" and len(reset["ledger"]["statements"]) == 1)
 
-# --- scam shield
-status, scam = a.json("POST", "/api/scam/check", {"text": "Your HDFC account will be suspended today. Click http://hdfc-secure-login.xyz/verify to update", "lang": "en"})
-check("look-alike phishing link is flagged red", scam.get("verdict_key") == "red")
-status, scam = a.json("POST", "/api/scam/check", {"text": "Hello, hope you are doing well. Lunch tomorrow?", "lang": "en"})
-check("an ordinary message is never called safe", scam.get("verdict_key") == "cant" and "SAFE" not in scam.get("verdict", "").upper().replace("UNSAFE", ""))
+# --- the person's own cards, bills and EMIs
+status, added = a.json("POST", "/api/bills", {"name": "ICICI Amazon Pay", "bill_type": "CREDIT_CARD", "last4": "5519", "total_due": "8940.50", "min_due": "895", "due_date": "2026-12-20"})
+check("a card can be added with exact paise", status == 200 and any(b["total_due_paise"] == 894050 for b in added["ledger"]["bills"]))
+status, _ = a.json("POST", "/api/bills", {"name": "X", "bill_type": "CREDIT_CARD", "last4": "12", "total_due": "-1", "due_date": "2026-12-20"})
+check("an invalid card is refused", status == 422)
+status, emi = a.json("POST", "/api/emis", {"kind": "loan", "lender": "Bajaj Finserv", "item": "Washing machine", "monthly": "2300.50", "total_months": 12, "paid_months": 4, "due_date": "2026-12-05"})
+check("an EMI keeps its months paid and months left", status == 200 and any(l["remaining_months"] == 8 for l in emi["ledger"]["loan_emis"]))
+status, _ = b.json("GET", "/api/ledger")
+check("another visitor does not see them", status == 200 and not any(x["biller_name"] == "ICICI Amazon Pay" for x in _["bills"]))
+
 
 print()
 print("ALL CHECKS PASSED" if not failures else f"{len(failures)} CHECK(S) FAILED: {failures}")

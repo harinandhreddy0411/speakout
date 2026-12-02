@@ -317,14 +317,6 @@ class VoiceStateMachine:
         if parsed.intent == "PRINT_STATEMENT":
             return self._handle_print_statement(ctx, parsed, is_sample)
 
-        if parsed.intent == "CHECK_SCAM":
-            return self._reply(
-                ctx,
-                "CHECK_SCAM",
-                t(ctx.lang, "check_scam"),
-                is_sample,
-            )
-
         ctx.failed_voice_turns += 1
         show_cards = ctx.failed_voice_turns >= 2
         msg = t(ctx.lang, "no_intent_cards" if show_cards else "no_intent_first")

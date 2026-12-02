@@ -229,6 +229,10 @@ class IntentEngine:
             return ParsedIntent(intent="CANCEL", normalized_text=norm)
 
         negated = bool(word_set & NEGATIONS)
+        # "payment cheyyodhu" / "payment mat karo" / "don't pay": a negated payment is a cancel in
+        # any state, never a new payment request.
+        if negated and word_set & {"pay", "payment", "confirm"}:
+            return ParsedIntent(intent="CANCEL", normalized_text=norm)
         # While money is about to move any negation means "do not pay".
         if current_state == "CONFIRMING_PAYMENT" and negated:
             return ParsedIntent(intent="CANCEL", normalized_text=norm)
@@ -280,9 +284,6 @@ class IntentEngine:
                 if word_set & {"other", "another", "bigger", "larger", "smaller", "bada", "chota"}:
                     # Both EMIs can look identical by amount; never guess.
                     return ParsedIntent(intent="DISAMBIGUATE_CHOICE", normalized_text=norm)
-
-        if "scam" in norm or "fake" in norm or "fraud" in norm or "message real" in norm:
-            return ParsedIntent(intent="CHECK_SCAM", normalized_text=norm)
 
         if word_set & {"print", "statement", "statements", "pdf"}:
             return ParsedIntent(

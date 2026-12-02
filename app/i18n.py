@@ -194,11 +194,6 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "hi": "{biller} ({period}) का 22-पॉइंट बड़े अक्षरों वाला पीडीएफ तैयार है। प्रिंट करने या प्रिंट की दुकान पर साझा करने के लिए 'Download Large-Print PDF' दबाइए।",
         "te": "{biller} ({period}) కోసం 22-పాయింట్ పెద్ద అక్షరాల పీడీఎఫ్ సిద్ధంగా ఉంది. ప్రింట్ చేయడానికి లేదా ప్రింట్ షాప్‌తో పంచుకోవడానికి 'Download Large-Print PDF' నొక్కండి.",
     },
-    "check_scam": {
-        "en": "Open Scam SMS Shield to paste the suspicious message and verify it aloud.",
-        "hi": "संदिग्ध संदेश पेस्ट करके जाँचने के लिए स्कैम एसएमएस शील्ड खोलिए।",
-        "te": "అనుమానాస్పద సందేశాన్ని పేస్ట్ చేసి తనిఖీ చేయడానికి స్కామ్ ఎస్ఎంఎస్ షీల్డ్ తెరవండి.",
-    },
     "no_intent_first": {
         "en": "I did not catch a bill or EMI question. Please tap and ask about your bills, EMIs, or statements.",
         "hi": "मुझे बिल या ईएमआई का सवाल समझ नहीं आया। कृपया टैप करके अपने बिल, ईएमआई या स्टेटमेंट के बारे में पूछिए।",
@@ -209,7 +204,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "hi": "मुझे बिल या ईएमआई का सवाल समझ नहीं आया। स्क्रीन पर अपने किसी बिल को टैप कीजिए या दोबारा पूछिए।",
         "te": "నాకు బిల్లు లేదా ఈఎంఐ ప్రశ్న అర్థం కాలేదు. స్క్రీన్‌పై మీ బిల్లుల్లో ఒకదాన్ని ట్యాప్ చేయండి లేదా మళ్లీ అడగండి.",
     },
-    # --- demo billers / payment completion (used by the API layer) ---
+    # --- payment completion (used by the API layer) ---
     "demo_bill_linked": {
         "en": "Demo biller connected: {biller} ending {last4}. Total due is {amt}, due on {due}.",
         "hi": "डेमो बिलर जुड़ गया: {biller} (अंतिम अंक {last4})। कुल देय राशि {amt} है, देय तिथि {due}।",
@@ -240,130 +235,8 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "hi": "डेमो रीसेट हो गया। सब कुछ सैंपल डेटा पर वापस आ गया है।",
         "te": "డెమో రీసెట్ అయింది. అంతా నమూనా డేటాకు తిరిగి వచ్చింది.",
     },
-    # --- scam shield ---
-    "scam_red": {
-        "en": "Warning: this message shows red flags and is likely a scam. {reason}. Do not pay any fee, do not click links, and never share your OTP or UPI PIN. Call your bank on the number printed on your card.",
-        "hi": "चेतावनी: इस संदेश में खतरे के संकेत हैं और यह धोखाधड़ी हो सकती है। {reason}। कोई शुल्क न दें, लिंक पर क्लिक न करें, और अपना ओटीपी या यूपीआई पिन कभी साझा न करें। अपने कार्ड पर छपे नंबर पर बैंक को फोन कीजिए।",
-        "te": "హెచ్చరిక: ఈ సందేశంలో ప్రమాద సంకేతాలు ఉన్నాయి, ఇది మోసం అయ్యే అవకాశం ఉంది. {reason}. ఎలాంటి రుసుము చెల్లించవద్దు, లింక్‌లపై క్లిక్ చేయవద్దు, మీ ఓటీపీ లేదా యూపీఐ పిన్ ఎవరికీ చెప్పవద్దు. మీ కార్డుపై ముద్రించిన నంబర్‌కు బ్యాంక్‌కు ఫోన్ చేయండి.",
-    },
-    "scam_cant": {
-        "en": "I could not confirm this message is genuine. {reason}. Do not click links or share an OTP. Check with the sender using a number you already trust.",
-        "hi": "मैं पुष्टि नहीं कर सका कि यह संदेश असली है। {reason}। लिंक पर क्लिक न करें और ओटीपी साझा न करें। जिस नंबर पर आपको पहले से भरोसा है, उसी से भेजने वाले से पूछिए।",
-        "te": "ఈ సందేశం నిజమైనదేనని నేను నిర్ధారించలేకపోయాను. {reason}. లింక్‌లపై క్లిక్ చేయవద్దు, ఓటీపీ చెప్పవద్దు. మీకు ముందే తెలిసిన నంబర్‌తో పంపినవారిని సంప్రదించి నిర్ధారించుకోండి.",
-    },
-    "scam_none": {
-        "en": "I found no red flags, but that is not a guarantee. Verify with the sender before you act.",
-        "hi": "मुझे कोई खतरे का संकेत नहीं मिला, लेकिन यह गारंटी नहीं है। कुछ भी करने से पहले भेजने वाले से पुष्टि कीजिए।",
-        "te": "నాకు ప్రమాద సంకేతాలేవీ కనిపించలేదు, కానీ అది హామీ కాదు. ఏదైనా చేసే ముందు పంపినవారితో నిర్ధారించుకోండి.",
-    },
-    "scam_non_english": {
-        "en": "This message is not in English or Hinglish, so only a few common scam patterns could be checked.",
-        "hi": "यह संदेश अंग्रेज़ी या हिंग्लिश में नहीं है, इसलिए केवल कुछ आम धोखाधड़ी के तरीकों की जाँच हो सकी।",
-        "te": "ఈ సందేశం ఇంగ్లీష్ లేదా హింగ్లిష్‌లో లేదు, అందుకే కొన్ని సాధారణ మోసపు పద్ధతులను మాత్రమే తనిఖీ చేయగలిగాను.",
-    },
-    "verdict_red": {
-        "en": "RED FLAGS FOUND — LIKELY SCAM",
-        "hi": "खतरे के संकेत मिले — संभावित धोखाधड़ी",
-        "te": "ప్రమాద సంకేతాలు కనిపించాయి — మోసం అయ్యే అవకాశం",
-    },
-    "verdict_cant": {
-        "en": "COULD NOT VERIFY — CHECK WITH THE SENDER",
-        "hi": "पुष्टि नहीं हो सकी — भेजने वाले से पूछिए",
-        "te": "నిర్ధారించలేకపోయాను — పంపినవారితో సరిచూసుకోండి",
-    },
-    "scam_why_otp": {
-        "en": "A one-time code is in the message, but the text cannot show who asked for it.",
-        "hi": "संदेश में एक वन-टाइम कोड है, लेकिन पाठ से यह पता नहीं चलता कि उसे किसने माँगा।",
-        "te": "సందేశంలో వన్-టైమ్ కోడ్ ఉంది, కానీ దానిని ఎవరు అడిగారో ఆ పాఠం నుండి తెలియదు.",
-    },
-    "scam_why_weak_only": {
-        "en": "Only one weak sign was found, and honest messages can have it too.",
-        "hi": "केवल एक कमज़ोर संकेत मिला, और असली संदेशों में भी ऐसा हो सकता है।",
-        "te": "ఒక బలహీన సంకేతం మాత్రమే కనిపించింది, నిజమైన సందేశాల్లో కూడా ఇది ఉండవచ్చు.",
-    },
-    "scam_why_no_model": {
-        "en": "Nothing concrete was found, but a message can still be a scam. SpeakOut never calls a message safe.",
-        "hi": "कुछ ठोस नहीं मिला, फिर भी कोई संदेश धोखाधड़ी हो सकता है। स्पीकआउट किसी संदेश को कभी सुरक्षित नहीं कहता।",
-        "te": "ఖచ్చితమైనది ఏదీ కనిపించలేదు, అయినా ఆ సందేశం మోసం కావచ్చు. స్పీక్‌అవుట్ ఏ సందేశాన్నీ సురక్షితమని చెప్పదు.",
-    },
-    "scam_no_reason": {
-        "en": "No specific red flag was found in the text",
-        "hi": "संदेश में कोई खास खतरे का संकेत नहीं मिला",
-        "te": "సందేశంలో ప్రత్యేక ప్రమాద సంకేతం కనిపించలేదు",
-    },
 }
 
-SIGNAL_LABELS: dict[str, dict[str, str]] = {
-    "otp_ask": {
-        "en": "Asks for a code, PIN or personal documents",
-        "hi": "कोड, पिन या निजी दस्तावेज़ माँगता है",
-        "te": "కోడ్, పిన్ లేదా వ్యక్తిగత పత్రాలు అడుగుతోంది",
-    },
-    "payment": {
-        "en": "Asks you to pay money",
-        "hi": "आपसे पैसे भेजने को कहता है",
-        "te": "డబ్బు చెల్లించమని అడుగుతోంది",
-    },
-    "remote": {
-        "en": "Asks you to install an app, dial a code or stay on a call",
-        "hi": "ऐप इंस्टॉल करने, कोड डायल करने या कॉल पर बने रहने को कहता है",
-        "te": "యాప్ ఇన్‌స్టాల్ చేయమని, కోడ్ డయల్ చేయమని లేదా కాల్‌లో ఉండమని అడుగుతోంది",
-    },
-    "impersonation": {
-        "en": "Claims to be an official and threatens you",
-        "hi": "खुद को अधिकारी बताकर धमकी देता है",
-        "te": "అధికారినని చెప్పుకుని బెదిరిస్తోంది",
-    },
-    "link": {
-        "en": "Suspicious-looking link",
-        "hi": "संदिग्ध दिखने वाला लिंक",
-        "te": "అనుమానాస్పదంగా కనిపించే లింక్",
-    },
-    "lookalike": {
-        "en": "Link imitates a bank or utility website",
-        "hi": "लिंक किसी बैंक या बिजली कंपनी की वेबसाइट की नकल करता है",
-        "te": "లింక్ బ్యాంక్ లేదా యుటిలిటీ వెబ్‌సైట్‌ను అనుకరిస్తోంది",
-    },
-    "urgency": {
-        "en": "Pressures you to act fast",
-        "hi": "जल्दबाज़ी में कदम उठाने का दबाव डालता है",
-        "te": "త్వరగా చర్య తీసుకోవాలని ఒత్తిడి చేస్తోంది",
-    },
-    "callback": {
-        "en": "Tells you to call or message a mobile number",
-        "hi": "किसी मोबाइल नंबर पर कॉल या मैसेज करने को कहता है",
-        "te": "ఒక మొబైల్ నంబర్‌కు కాల్ లేదా మెసేజ్ చేయమని చెబుతోంది",
-    },
-    "windfall": {
-        "en": "Promises a prize or windfall",
-        "hi": "इनाम या अचानक फ़ायदे का वादा करता है",
-        "te": "బహుమతి లేదా అనుకోని లాభం వాగ్దానం చేస్తోంది",
-    },
-    "too_good": {
-        "en": "Promises easy money, returns or loans",
-        "hi": "आसान कमाई, मुनाफ़े या लोन का वादा करता है",
-        "te": "సులభమైన సంపాదన, లాభాలు లేదా లోన్ వాగ్దానం చేస్తోంది",
-    },
-    "pretext": {
-        "en": "Uses a KYC or account-update pretext",
-        "hi": "केवाईसी या खाता अपडेट का बहाना बनाता है",
-        "te": "కేవైసీ లేదా ఖాతా అప్‌డేట్ పేరుతో మభ్యపెడుతోంది",
-    },
-    "ai_directed": {
-        "en": "Contains instructions aimed at an automated reader",
-        "hi": "इसमें किसी स्वचालित जाँच प्रणाली के लिए निर्देश छिपे हैं",
-        "te": "ఆటోమేటిక్ రీడర్‌ను ఉద్దేశించిన సూచనలు ఉన్నాయి",
-    },
-    "sender": {
-        "en": "Sent from an ordinary mobile number, not a registered bank sender ID",
-        "hi": "सामान्य मोबाइल नंबर से भेजा गया है, पंजीकृत बैंक सेंडर आईडी से नहीं",
-        "te": "నమోదిత బ్యాంక్ సెండర్ ఐడీ నుండి కాకుండా సాధారణ మొబైల్ నంబర్ నుండి వచ్చింది",
-    },
-}
-
-
-
-# --- overdue bills and calendar windows -------------------------------------------------------
 TEMPLATES.update(
     {
         "one_bill_overdue": {
@@ -395,45 +268,11 @@ TEMPLATES.update(
 )
 
 
-# --- extra scam-signal labels used by the link and pattern checks -------------------------------
-def _L(en: str, hi: str, te: str) -> dict[str, str]:
-    return {"en": en, "hi": hi, "te": te}
-
-
-SIGNAL_LABELS.update(
-    {
-        "short_link": _L("Uses a shortened link that hides where it leads", "छोटा लिंक इस्तेमाल करता है जो असली पता छिपाता है", "అసలు చిరునామాను దాచే చిన్న లింక్ వాడుతోంది"),
-        "odd_tld": _L("Link ends in a domain type that scam links often use", "लिंक ऐसे डोमेन पर खत्म होता है जो धोखाधड़ी वाले लिंक में आम है", "లింక్ మోసపు లింక్‌లలో సాధారణంగా కనిపించే డొమైన్‌తో ముగుస్తోంది"),
-        "link_login_words": _L("Link asks you to verify, update or log in on an unfamiliar site", "लिंक अनजान साइट पर वेरिफाई, अपडेट या लॉगिन करने को कहता है", "తెలియని సైట్‌లో వెరిఫై, అప్‌డేట్ లేదా లాగిన్ చేయమని లింక్ చెబుతోంది"),
-        "userinfo_link": _L("Link hides its real address behind an '@' trick", "लिंक '@' की चाल से अपना असली पता छिपाता है", "లింక్ '@' ట్రిక్‌తో అసలు చిరునామాను దాచుతోంది"),
-        "ip_link": _L("Link points to a number address, not a website name", "लिंक वेबसाइट के नाम की जगह नंबर वाले पते पर जाता है", "లింక్ వెబ్‌సైట్ పేరుకు బదులు నంబర్ చిరునామాకు వెళ్తోంది"),
-        "punycode_link": _L("Link uses look-alike foreign letters in its website name", "लिंक के नाम में मिलते-जुलते विदेशी अक्षर हैं", "లింక్ పేరులో పోలిన విదేశీ అక్షరాలు ఉన్నాయి"),
-        "pin_to_receive": _L("Asks for a PIN or approval 'to receive money': you never need a PIN to receive money", "पैसे 'पाने' के लिए पिन या मंजूरी माँगता है: पैसे पाने के लिए पिन कभी नहीं लगता", "డబ్బు 'అందుకోవడానికి' పిన్ లేదా ఆమోదం అడుగుతోంది: డబ్బు అందుకోవడానికి పిన్ అవసరం లేదు"),
-        "apk_install": _L("Asks you to install an app file (APK) from outside the Play Store", "प्ले स्टोर के बाहर से ऐप फ़ाइल (APK) इंस्टॉल करने को कहता है", "ప్లే స్టోర్ బయటి నుండి యాప్ ఫైల్ (APK) ఇన్‌స్టాల్ చేయమని చెబుతోంది"),
-        "utility_threat": _L("Threatens to cut off electricity, gas or a connection", "बिजली, गैस या कनेक्शन काटने की धमकी देता है", "కరెంట్, గ్యాస్ లేదా కనెక్షన్ కట్ చేస్తామని బెదిరిస్తోంది"),
-        "refund_lure": _L("Dangles a refund you must claim through a link or UPI", "रिफंड का लालच देता है जो लिंक या यूपीआई से लेना है", "లింక్ లేదా యూపీఐ ద్వారా పొందాల్సిన రీఫండ్ ఆశ చూపుతోంది"),
-        "sender_brand": _L("Claims to be a bank or company but came from an ordinary mobile number", "बैंक या कंपनी होने का दावा करता है पर सामान्य मोबाइल नंबर से आया है", "బ్యాంక్ లేదా కంపెనీ అని చెబుతూ సాధారణ మొబైల్ నంబర్ నుండి వచ్చింది"),
-        "doc_ask": _L("Asks you to send ID documents, photos or account details", "पहचान पत्र, फ़ोटो या खाते की जानकारी भेजने को कहता है", "గుర్తింపు పత్రాలు, ఫోటోలు లేదా ఖాతా వివరాలు పంపమని అడుగుతోంది"),
-        "loan_lure": _L("Offers an instant loan with no documents or credit check", "बिना दस्तावेज़ या क्रेडिट जाँच के तुरंत लोन का ऑफर देता है", "డాక్యుమెంట్లు లేదా క్రెడిట్ చెక్ లేకుండా తక్షణ లోన్ ఆఫర్ చేస్తోంది"),
-        "stock_tips": _L("Pushes sure-shot trading tips or a tips group", "पक्के ट्रेडिंग टिप्स या टिप्स ग्रुप का प्रचार करता है", "ఖచ్చితమైన ట్రేడింగ్ టిప్స్ లేదా టిప్స్ గ్రూప్‌ను ప్రోత్సహిస్తోంది"),
-        "money_urgent": _L("Asks you to send money urgently or says it is a new number", "जल्दी पैसे भेजने को कहता है या नया नंबर बताता है", "అత్యవసరంగా డబ్బు పంపమని అడుగుతోంది లేదా కొత్త నంబర్ అని చెబుతోంది"),
-        "parcel_fee": _L("Says a parcel is held and asks for a fee", "कहता है कि पार्सल रुका है और शुल्क माँगता है", "పార్సిల్ ఆగిపోయిందని చెప్పి రుసుము అడుగుతోంది"),
-        "job_task": _L("Offers pay for liking videos or rating products", "वीडियो लाइक करने या प्रोडक्ट रेट करने पर कमाई का वादा करता है", "వీడియోలు లైక్ చేయడం లేదా ఉత్పత్తులకు రేటింగ్ ఇవ్వడంపై సంపాదన ఆశ చూపుతోంది"),
-    }
-)
-
 def t(lang: str, key: str, **fields: Any) -> str:
     """Look up a spoken sentence. Unknown languages fall back to English."""
     entry = TEMPLATES[key]
     template = entry.get(lang) or entry["en"]
     return template.format(**fields) if fields else template
-
-
-def signal_label(lang: str, signal_id: str) -> str:
-    entry = SIGNAL_LABELS.get(signal_id)
-    if entry is None:
-        return signal_id
-    return entry.get(lang) or entry["en"]
 
 
 def join_alternatives(lang: str, names: list[str]) -> str:

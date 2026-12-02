@@ -6,18 +6,13 @@ const LANGUAGE_SUBTITLES = {
   hi: 'हिंदी / Hinglish • भाषा बदलने के लिए "Switch to English" बोलें',
   te: 'తెలుగు / Tenglish • భాష మార్చడానికి "Switch to English" అనండి',
 };
-const BBPS_IDENTIFIER_LABELS = {
-  CREDIT_CARD: "Last 4 Digits of Credit Card",
-  LOAN: "Last 4 Digits of Loan Account Number",
-  UTILITY: "Last 4 Digits of Consumer / Mobile Number",
-};
 const SILENCE_SUBMIT_DELAY_MS = 2200;
 const STOP_FLUSH_FALLBACK_MS = 1400;
 
 let activeLang = "en";
-let activeBbpsCategory = "CREDIT_CARD";
-let bbpsBillerCatalog = [];
-let highlightedEntityKey = null;
+let lastLedger = { bills: [], card_emis: [], loan_emis: [], statements: [], summary: {} };
+let knownItemKeys = null;
+let justAddedKey = null;
 let sarvamSttEnabled = false;
 
 let audioContext = null;
@@ -50,7 +45,6 @@ let cachedBrowserVoices = [];
 const statusSnapshot = {
   stt: "Checking...",
   tts: "edge-tts (locked female voice)",
-  bbps: "Demo billers (fixed sample amounts)",
   sarvam: "Checking...",
   timezone: "Asia/Kolkata",
   ledgerMode: "Checking...",
@@ -103,8 +97,6 @@ const ui = {
   heroBillsCount: document.getElementById("heroBillsCount"),
   heroEmisCount: document.getElementById("heroEmisCount"),
   heroNextDueDate: document.getElementById("heroNextDueDate"),
-  quickActionLinkBill: document.getElementById("quickActionLinkBill"),
-  quickActionScamCheck: document.getElementById("quickActionScamCheck"),
   quickActionPdfVault: document.getElementById("quickActionPdfVault"),
   billsCountBadge: document.getElementById("billsCountBadge"),
   emisCountBadge: document.getElementById("emisCountBadge"),
@@ -119,22 +111,6 @@ const ui = {
   diagnosticsModalBackdrop: document.getElementById("diagnosticsModalBackdrop"),
   diagnosticsListBody: document.getElementById("diagnosticsListBody"),
   languageModalBackdrop: document.getElementById("languageModalBackdrop"),
-  bbpsModalBackdrop: document.getElementById("bbpsModalBackdrop"),
-  bbpsBillerSelect: document.getElementById("bbpsBillerSelect"),
-  bbpsIdentifierLabel: document.getElementById("bbpsIdentifierLabel"),
-  bbpsMobileInput: document.getElementById("bbpsMobileInput"),
-  bbpsLast4Input: document.getElementById("bbpsLast4Input"),
-  fetchBbpsBillButton: document.getElementById("fetchBbpsBillButton"),
-  bbpsFetchFeedback: document.getElementById("bbpsFetchFeedback"),
-  scamModalBackdrop: document.getElementById("scamModalBackdrop"),
-  smsSenderField: document.getElementById("smsSenderField"),
-  smsMessageField: document.getElementById("smsMessageField"),
-  runScamCheckButton: document.getElementById("runScamCheckButton"),
-  scamVerdictCard: document.getElementById("scamVerdictCard"),
-  scamVerdictPill: document.getElementById("scamVerdictPill"),
-  scamScoreText: document.getElementById("scamScoreText"),
-  scamRiskMeterFill: document.getElementById("scamRiskMeterFill"),
-  scamReasonsList: document.getElementById("scamReasonsList"),
   pdfModalBackdrop: document.getElementById("pdfModalBackdrop"),
   pdfUploadInput: document.getElementById("pdfUploadInput"),
   pdfDropzoneLabel: document.getElementById("pdfDropzoneLabel"),
@@ -188,11 +164,6 @@ const UI_TEXT = {
     hi: "इस डिवाइस में हिंदी आवाज़ इंस्टॉल नहीं है, इसलिए जवाब केवल लिखे हुए दिखाए जाएँगे।",
     te: "ఈ పరికరంలో తెలుగు వాయిస్ ఇన్‌స్టాల్ చేయలేదు, అందుకే సమాధానాలు టెక్స్ట్‌గా మాత్రమే చూపబడతాయి.",
   },
-  scam_not_a_score: {
-    en: "Not a safety rating: SpeakOut never calls a message safe.",
-    hi: "यह सुरक्षा रेटिंग नहीं है: स्पीकआउट किसी संदेश को कभी सुरक्षित नहीं कहता।",
-    te: "ఇది భద్రతా రేటింగ్ కాదు: స్పీక్‌అవుట్ ఏ సందేశాన్నీ సురక్షితమని చెప్పదు.",
-  },
   pick_file: {
     en: "Please choose a statement PDF file first.",
     hi: "कृपया पहले स्टेटमेंट पीडीएफ फ़ाइल चुनिए।",
@@ -223,7 +194,13 @@ async function apiFetch(url, options = {}) {
       data = null;
     }
     if (!res.ok) {
-      const detail = data && typeof data.detail === "string" ? data.detail : friendlyStatus(res.status);
+      const raw = data && data.detail;
+      const detail =
+        typeof raw === "string"
+          ? raw
+          : Array.isArray(raw) && raw.length
+          ? raw.map((d) => String((d && d.msg) || "").replace(/^Value error, /, "")).filter(Boolean).join(" ")
+          : friendlyStatus(res.status);
       return { ok: false, status: res.status, data: data || {}, detail };
     }
     return { ok: true, status: res.status, data: data || {}, detail: "" };
@@ -389,7 +366,6 @@ function renderDiagnosticsModal() {
   const entries = [
     ["Speech Recognition (STT)", statusSnapshot.stt],
     ["Voice Playback (TTS)", statusSnapshot.tts],
-    ["Demo Billers", statusSnapshot.bbps],
     ["Ledger Mode", statusSnapshot.ledgerMode],
     ["Sarvam AI", statusSnapshot.sarvam],
     ["Server Timezone", statusSnapshot.timezone],
@@ -647,16 +623,109 @@ async function dismissActiveHandoffCard(notifyServer = true) {
   }
 }
 
+// ======================================================================================
+// Cards, bills, EMIs and statements: list, add, edit, delete
+// ======================================================================================
+const ICONS = {
+  speaker: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/><path d="M10 11v6M14 11v6"/></svg>',
+  download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 11l5 5 5-5M4 20h16"/></svg>',
+};
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
 function getBillerInitials(name) {
-  return name
-    .split(" ")
-    .slice(0, 2)
-    .map((w) => w[0] || "")
-    .join("")
-    .toUpperCase();
+  return name.split(" ").filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+}
+
+function parseIsoDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+}
+
+function formatDate(iso) {
+  const d = parseIsoDate(iso);
+  return d ? d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";
+}
+
+function daysUntil(iso) {
+  const d = parseIsoDate(iso);
+  if (!d) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((d - today) / 86400000);
+}
+
+function dueStatus(iso, paid) {
+  if (paid) return { text: "Paid", tone: "ok" };
+  const n = daysUntil(iso);
+  if (n === null) return { text: "", tone: "neutral" };
+  if (n < 0) return { text: `Overdue by ${-n} day${n === -1 ? "" : "s"}`, tone: "late" };
+  if (n === 0) return { text: "Due today", tone: "due" };
+  if (n === 1) return { text: "Due tomorrow", tone: "due" };
+  if (n <= 7) return { text: `Due in ${n} days`, tone: "due" };
+  return { text: `Due ${formatDate(iso)}`, tone: "neutral" };
+}
+
+function iconButton(label, icon, onClick, extra = "") {
+  const b = el("button", `icon-btn ${extra}`.trim());
+  b.type = "button";
+  b.title = label;
+  b.setAttribute("aria-label", label);
+  b.innerHTML = icon;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function actionButton(label, className, onClick) {
+  const b = el("button", className, label);
+  b.type = "button";
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function buildRow({ key, avatarClass, initials, title, sub, amount, amountSub, status, extra, actions, paid }) {
+  const row = el("div", `row${paid ? " is-paid" : ""}${justAddedKey === key ? " just-added" : ""}`);
+  row.dataset.key = key;
+  const main = el("div", "row-main");
+  main.appendChild(el("span", `avatar ${avatarClass || ""}`.trim(), initials));
+  const text = el("div", "row-text");
+  text.appendChild(el("div", "row-title", title));
+  text.appendChild(el("div", "row-sub", sub));
+  if (extra) text.appendChild(extra);
+  main.appendChild(text);
+  row.appendChild(main);
+
+  const money = el("div", "row-money");
+  money.appendChild(el("div", "row-amount", amount));
+  if (amountSub) money.appendChild(el("div", "row-amount-sub", amountSub));
+  row.appendChild(money);
+
+  const side = el("div", "row-side");
+  if (status && status.text) side.appendChild(el("span", `status status-${status.tone}`, status.text));
+  const act = el("div", "row-actions");
+  actions.forEach((a) => act.appendChild(a));
+  side.appendChild(act);
+  row.appendChild(side);
+  return row;
+}
+
+function emptyState(title, text, buttonLabel, onClick) {
+  const box = el("div", "empty-state");
+  box.appendChild(el("h3", "empty-title", title));
+  box.appendChild(el("p", "empty-text", text));
+  if (buttonLabel) box.appendChild(actionButton(buttonLabel, "btn btn-primary", onClick));
+  return box;
 }
 
 function renderLedgerDashboard(ledger) {
+  lastLedger = ledger;
   const bills = ledger.bills || [];
   const cardEmis = ledger.card_emis || [];
   const loanEmis = ledger.loan_emis || [];
@@ -664,308 +733,345 @@ function renderLedgerDashboard(ledger) {
   const summary = ledger.summary || {};
 
   ui.heroTotalDueAmount.textContent = formatINR(summary.total_cycle_due || 0);
-  ui.heroBreakdownText.textContent = summary.breakdown_text || "";
+  ui.heroBreakdownText.textContent = summary.breakdown_text || "Add a card or bill to get started.";
   ui.heroBillsCount.textContent = String(summary.unpaid_bill_count ?? bills.length);
   ui.heroEmisCount.textContent = String(summary.emi_count ?? cardEmis.length + loanEmis.length);
-  ui.heroNextDueDate.textContent = summary.next_due_date || "None";
-
+  ui.heroNextDueDate.textContent = summary.next_due_date ? formatDate(summary.next_due_date) : "None";
   ui.billsCountBadge.textContent = String(summary.bill_count ?? bills.length);
   ui.emisCountBadge.textContent = String(summary.emi_count ?? cardEmis.length + loanEmis.length);
   ui.statementsCountBadge.textContent = String(summary.statement_count ?? statements.length);
 
+  // ---- cards and bills
   ui.activeBillsContainer.innerHTML = "";
+  if (!bills.length) {
+    ui.activeBillsContainer.appendChild(
+      emptyState("No cards or bills yet", "Add a credit card or a utility bill. SpeakOut will read out what is due and when.", "Add a card or bill", () => openAddModal("bill"))
+    );
+  }
   bills.forEach((bill) => {
-    const isPaid = bill.status === "PAID";
-    const linkedEmiCount = cardEmis.filter((e) => e.card_bill_id === bill.id).length;
-    const card = document.createElement("div");
-    card.className = `bill-row-card${isPaid ? " settled" : ""}${highlightedEntityKey === `bill:${bill.biller_key}` ? " newly-linked" : ""}`;
-
-    const top = document.createElement("div");
-    top.className = "row-card-top";
-
-    const identity = document.createElement("div");
-    identity.className = "row-card-identity";
-    const avatar = document.createElement("span");
-    avatar.className = `biller-avatar ${bill.bill_type === "UTILITY" ? "utility" : ""}`;
-    avatar.textContent = getBillerInitials(bill.biller_name);
-
-    const info = document.createElement("div");
-    const title = document.createElement("div");
-    title.className = "row-title";
-    title.textContent = bill.biller_name;
-    const meta = document.createElement("div");
-    meta.className = "row-meta";
-    meta.textContent = `Ending ${bill.account_last4} • Due ${bill.due_date}`;
-    info.appendChild(title);
-    info.appendChild(meta);
-    identity.appendChild(avatar);
-    identity.appendChild(info);
-
-    const amtBlock = document.createElement("div");
-    amtBlock.className = "row-amount-block";
-    const amt = document.createElement("div");
-    amt.className = "row-amount";
-    amt.textContent = formatINR(bill.total_due);
-    const sub = document.createElement("div");
-    sub.className = "row-amount-sub";
-    sub.textContent = isPaid
-      ? "Paid this cycle"
-      : bill.bill_type === "CREDIT_CARD"
-      ? `Min due ${formatINR(bill.min_due)}`
-      : "Full bill due";
-    amtBlock.appendChild(amt);
-    amtBlock.appendChild(sub);
-
-    top.appendChild(identity);
-    top.appendChild(amtBlock);
-
-    const actions = document.createElement("div");
-    actions.className = "row-card-actions";
-
-    const tag = document.createElement("span");
-    tag.className = `tag-pill ${isPaid ? "tag-success" : linkedEmiCount > 0 ? "tag-info" : "tag-warning"}`;
-    tag.textContent = isPaid
-      ? "Paid"
-      : linkedEmiCount > 0
-      ? `Includes ${linkedEmiCount} card EMIs`
-      : bill.bill_type === "CREDIT_CARD"
-      ? "Credit Card Bill"
-      : "Utility Bill";
-
-    const btnGroup = document.createElement("div");
-    btnGroup.className = "row-action-buttons";
-
-    const askBtn = document.createElement("button");
-    askBtn.type = "button";
-    askBtn.className = "mini-btn-outline";
-    askBtn.textContent = "Read Aloud";
-    askBtn.addEventListener("click", () => sendVoiceTurn(`What is my ${bill.biller_key} bill?`));
-    btnGroup.appendChild(askBtn);
-
-    if (!isPaid) {
-      const payBtn = document.createElement("button");
-      payBtn.type = "button";
-      payBtn.className = "mini-btn-primary";
-      payBtn.textContent = "Pay Now";
-      payBtn.addEventListener("click", () => sendVoiceTurn(`Pay my ${bill.biller_key} bill`));
-      btnGroup.appendChild(payBtn);
-    }
-
-    actions.appendChild(tag);
-    actions.appendChild(btnGroup);
-
-    card.appendChild(top);
-    card.appendChild(actions);
-    ui.activeBillsContainer.appendChild(card);
+    const paid = bill.status === "PAID";
+    const emiCount = cardEmis.filter((e) => e.card_bill_id === bill.id).length;
+    const isCard = bill.bill_type === "CREDIT_CARD";
+    const sub = `${isCard ? "Credit card" : "Bill"} ••${bill.account_last4}${emiCount ? ` · ${emiCount} EMI${emiCount > 1 ? "s" : ""} included` : ""}`;
+    const actions = [];
+    if (!paid) actions.push(actionButton("Pay", "btn btn-primary btn-sm", () => sendVoiceTurn(`Pay my ${bill.biller_key} bill`)));
+    actions.push(iconButton("Read aloud", ICONS.speaker, () => sendVoiceTurn(`What is my ${bill.biller_key} bill?`)));
+    actions.push(iconButton("Edit", ICONS.edit, () => openAddModal("bill", { bill })));
+    actions.push(iconButton("Delete", ICONS.trash, () => deleteBill(bill, emiCount), "danger"));
+    ui.activeBillsContainer.appendChild(
+      buildRow({
+        key: `bill:${bill.id}`,
+        avatarClass: isCard ? "" : "utility",
+        initials: getBillerInitials(bill.biller_name),
+        title: bill.biller_name,
+        sub,
+        amount: formatINR(bill.total_due),
+        amountSub: paid ? "Paid this cycle" : isCard ? `Minimum ${formatINR(bill.min_due)}` : "Total due",
+        status: dueStatus(bill.due_date, paid),
+        actions,
+        paid,
+      })
+    );
   });
 
+  // ---- EMIs
   ui.activeEmisContainer.innerHTML = "";
-  const combinedEmis = [
+  const emis = [
     ...cardEmis.map((e) => ({
-      kind: "CARD_EMI",
-      highlightKey: `card_emi:${e.id}`,
-      isPaid: e.card_status === "PAID",
-      title: e.merchant_name,
-      subtitle: `Inside ${e.biller_name} (••${e.account_last4})`,
-      monthly: e.monthly_amount,
-      paid: e.paid_months,
-      total: e.total_months,
-      remaining: e.remaining_months,
-      dueDate: e.due_date,
-      queryText: `How many months left on my ${e.merchant_name} EMI?`,
-      payText: `Pay ${e.merchant_name}`,
+      kind: "card", id: e.id, raw: e, key: `card_emi:${e.id}`, paid: e.card_status === "PAID",
+      title: e.merchant_name, sub: `On ${e.biller_name} ••${e.account_last4}`, monthly: e.monthly_amount,
+      done: e.paid_months, total: e.total_months, left: e.remaining_months, due: e.due_date,
+      ask: `How many months left on my ${e.merchant_name} EMI?`, pay: `Pay ${e.merchant_name}`,
     })),
     ...loanEmis.map((l) => ({
-      kind: "LOAN_EMI",
-      highlightKey: `loan:${l.id}`,
-      isPaid: l.status === "PAID",
-      title: l.item_name,
-      subtitle: `Standalone Loan • ${l.lender_name}`,
-      monthly: l.monthly_amount,
-      paid: l.paid_months,
-      total: l.total_months,
-      remaining: l.remaining_months,
-      dueDate: l.due_date,
-      queryText: `How many months left on my ${l.item_name} EMI?`,
-      payText: `Pay ${l.lender_name}`,
+      kind: "loan", id: l.id, raw: l, key: `loan_emi:${l.id}`, paid: l.status === "PAID",
+      title: l.item_name, sub: `${l.lender_name} · loan`, monthly: l.monthly_amount,
+      done: l.paid_months, total: l.total_months, left: l.remaining_months, due: l.due_date,
+      ask: `How many months left on my ${l.item_name} EMI?`, pay: `Pay ${l.lender_name}`,
     })),
   ];
-
-  combinedEmis.forEach((emi) => {
-    const card = document.createElement("div");
-    card.className = `emi-row-card${emi.isPaid ? " settled" : ""}${highlightedEntityKey === emi.highlightKey ? " newly-linked" : ""}`;
-
-    const top = document.createElement("div");
-    top.className = "row-card-top";
-
-    const identity = document.createElement("div");
-    identity.className = "row-card-identity";
-    const avatar = document.createElement("span");
-    avatar.className = `biller-avatar ${emi.kind === "LOAN_EMI" ? "loan" : ""}`;
-    avatar.textContent = getBillerInitials(emi.title);
-
-    const info = document.createElement("div");
-    const title = document.createElement("div");
-    title.className = "row-title";
-    title.textContent = emi.title;
-    const meta = document.createElement("div");
-    meta.className = "row-meta";
-    meta.textContent = emi.subtitle;
-    info.appendChild(title);
-    info.appendChild(meta);
-    identity.appendChild(avatar);
-    identity.appendChild(info);
-
-    const amtBlock = document.createElement("div");
-    amtBlock.className = "row-amount-block";
-    const amt = document.createElement("div");
-    amt.className = "row-amount";
-    amt.textContent = `${formatINR(emi.monthly)}/mo`;
-    const sub = document.createElement("div");
-    sub.className = "row-amount-sub";
-    sub.textContent = emi.isPaid ? "Paid this cycle" : `Due ${emi.dueDate}`;
-    amtBlock.appendChild(amt);
-    amtBlock.appendChild(sub);
-
-    top.appendChild(identity);
-    top.appendChild(amtBlock);
-    card.appendChild(top);
-
-    const progress = document.createElement("div");
-    progress.className = "emi-progress-block";
-    const labels = document.createElement("div");
-    labels.className = "emi-progress-labels";
-    const leftLabel = document.createElement("span");
-    const rightLabel = document.createElement("span");
-    const pct = emi.total && emi.paid != null ? Math.min(100, Math.round((emi.paid / emi.total) * 100)) : 0;
-
-    if (emi.remaining == null || !emi.total) {
-      leftLabel.textContent = "Tenure not listed in statement";
-      rightLabel.textContent = "Check statement";
-    } else {
-      leftLabel.textContent = `${emi.paid} of ${emi.total} instalments paid`;
-      rightLabel.textContent = `${emi.remaining} months left`;
-    }
-    labels.appendChild(leftLabel);
-    labels.appendChild(rightLabel);
-
-    const track = document.createElement("div");
-    track.className = "emi-progress-track";
-    const fill = document.createElement("div");
-    fill.className = "emi-progress-fill";
+  if (!emis.length) {
+    ui.activeEmisContainer.appendChild(
+      emptyState("No EMIs yet", "Add an EMI with its monthly amount and how many months you have paid. SpeakOut will tell you how many are left.", "Add an EMI", () => openAddModal("emi"))
+    );
+  }
+  emis.forEach((e) => {
+    const known = e.total && e.left != null;
+    const pct = known ? Math.min(100, Math.round((e.done / e.total) * 100)) : 0;
+    const progress = el("div", "progress");
+    const track = el("div", "progress-track");
+    const fill = el("div", "progress-fill");
     fill.style.width = `${pct}%`;
     track.appendChild(fill);
-
-    progress.appendChild(labels);
     progress.appendChild(track);
-    card.appendChild(progress);
-
-    const actions = document.createElement("div");
-    actions.className = "row-card-actions";
-    const tag = document.createElement("span");
-    tag.className = `tag-pill ${emi.isPaid ? "tag-success" : emi.kind === "LOAN_EMI" ? "tag-warning" : "tag-info"}`;
-    tag.textContent = emi.isPaid
-      ? "Paid this cycle"
-      : emi.kind === "LOAN_EMI"
-      ? "Standalone Loan EMI"
-      : "Included in Card Bill";
-
-    const btnGroup = document.createElement("div");
-    btnGroup.className = "row-action-buttons";
-
-    const askBtn = document.createElement("button");
-    askBtn.type = "button";
-    askBtn.className = "mini-btn-outline";
-    askBtn.textContent = "Read Aloud";
-    askBtn.addEventListener("click", () => sendVoiceTurn(emi.queryText));
-    btnGroup.appendChild(askBtn);
-
-    if (!emi.isPaid) {
-      const payBtn = document.createElement("button");
-      payBtn.type = "button";
-      payBtn.className = "mini-btn-primary";
-      payBtn.textContent = "Pay";
-      payBtn.addEventListener("click", () => sendVoiceTurn(emi.payText));
-      btnGroup.appendChild(payBtn);
-    }
-
-    actions.appendChild(tag);
-    actions.appendChild(btnGroup);
-    card.appendChild(actions);
-
-    ui.activeEmisContainer.appendChild(card);
+    progress.appendChild(el("div", "progress-label", known ? `${e.done} of ${e.total} paid · ${e.left} month${e.left === 1 ? "" : "s"} left` : "Months left not listed"));
+    const actions = [];
+    if (!e.paid) actions.push(actionButton("Pay", "btn btn-primary btn-sm", () => sendVoiceTurn(e.pay)));
+    actions.push(iconButton("Read aloud", ICONS.speaker, () => sendVoiceTurn(e.ask)));
+    actions.push(iconButton("Edit", ICONS.edit, () => openAddModal("emi", { emi: e })));
+    actions.push(iconButton("Delete", ICONS.trash, () => deleteEmi(e), "danger"));
+    ui.activeEmisContainer.appendChild(
+      buildRow({
+        key: e.key, avatarClass: e.kind === "loan" ? "loan" : "", initials: getBillerInitials(e.title), title: e.title,
+        sub: e.sub, amount: `${formatINR(e.monthly)}/month`, amountSub: `Next ${formatDate(e.due)}`,
+        status: dueStatus(e.due, e.paid), extra: progress, actions, paid: e.paid,
+      })
+    );
   });
 
+  // ---- statements
   ui.savedStatementsContainer.innerHTML = "";
+  if (!statements.length) {
+    ui.savedStatementsContainer.appendChild(emptyState("No statements yet", "Upload a bank statement PDF to read its bills and EMIs and print a large-print copy.", "", null));
+  }
   statements.forEach((stmt) => {
-    const card = document.createElement("div");
-    card.className = "statement-row-card";
-
-    const top = document.createElement("div");
-    top.className = "row-card-top";
-
-    const info = document.createElement("div");
-    const title = document.createElement("div");
-    title.className = "row-title";
-    title.textContent = `${stmt.biller_name} (${stmt.period_label})`;
-    const meta = document.createElement("div");
-    meta.className = "row-meta";
-    meta.textContent = `Card ••${stmt.account_last4} • Due ${stmt.due_date} • ${(stmt.transactions || []).length} transactions`;
-    info.appendChild(title);
-    info.appendChild(meta);
-
-    const amt = document.createElement("div");
-    amt.className = "row-amount";
-    amt.textContent = formatINR(stmt.total_due);
-
-    top.appendChild(info);
-    top.appendChild(amt);
-
-    const actions = document.createElement("div");
-    actions.className = "row-card-actions";
-    const badge = document.createElement("span");
-    badge.className = `tag-pill ${stmt.is_sample ? "tag-info" : "tag-success"}`;
-    badge.textContent = stmt.is_sample ? "Seeded Demo Statement" : "Unlocked Bank PDF";
-
-    const dl = document.createElement("a");
-    dl.className = "mini-btn-primary";
+    const dl = el("a", "btn btn-secondary btn-sm");
     dl.href = `/api/pdf/large-print/${stmt.id}`;
     dl.target = "_blank";
     dl.rel = "noopener";
-    dl.textContent = "Download 22pt PDF";
+    dl.textContent = "Large-print PDF";
+    ui.savedStatementsContainer.appendChild(
+      buildRow({
+        key: `statement:${stmt.id}`, avatarClass: "statement", initials: getBillerInitials(stmt.biller_name),
+        title: `${stmt.biller_name} · ${stmt.period_label}`,
+        sub: `••${stmt.account_last4} · due ${formatDate(stmt.due_date)} · ${(stmt.transactions || []).length} transactions`,
+        amount: formatINR(stmt.total_due), amountSub: stmt.is_sample ? "Sample statement" : "From your PDF", status: null,
+        actions: [dl, iconButton("Delete", ICONS.trash, () => deleteStatement(stmt), "danger")], paid: false,
+      })
+    );
+  });
+  fillEmiViaOptions();
+}
 
-    actions.appendChild(badge);
-    actions.appendChild(dl);
-    card.appendChild(top);
-    card.appendChild(actions);
-    ui.savedStatementsContainer.appendChild(card);
+// Remember which rows exist so a newly added one can be highlighted.
+function applyLedgerFromServer(ledger) {
+  const keys = new Set([
+    ...(ledger.bills || []).map((b) => `bill:${b.id}`),
+    ...(ledger.card_emis || []).map((e) => `card_emi:${e.id}`),
+    ...(ledger.loan_emis || []).map((l) => `loan_emi:${l.id}`),
+  ]);
+  justAddedKey = null;
+  if (knownItemKeys) {
+    for (const k of keys) if (!knownItemKeys.has(k)) { justAddedKey = k; break; }
+  }
+  knownItemKeys = keys;
+  renderLedgerDashboard(ledger);
+  if (justAddedKey) {
+    if (justAddedKey.startsWith("bill:")) switchLedgerTab("bills");
+    else switchLedgerTab("emis");
+    const fresh = document.querySelector(".row.just-added");
+    if (fresh) fresh.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+}
+
+// ---------------------------------------------------------------------- confirm dialog
+function askConfirm(title, text, okLabel = "Delete") {
+  return new Promise((resolve) => {
+    document.getElementById("confirmModalTitle").textContent = title;
+    document.getElementById("confirmModalText").textContent = text;
+    const ok = document.getElementById("confirmModalOk");
+    const cancel = document.getElementById("confirmModalCancel");
+    ok.textContent = okLabel;
+    const finish = (value) => {
+      closeModal("confirmModalBackdrop");
+      ok.onclick = null;
+      cancel.onclick = null;
+      resolve(value);
+    };
+    ok.onclick = () => finish(true);
+    cancel.onclick = () => finish(false);
+    openModal("confirmModalBackdrop");
+    cancel.focus();
   });
 }
 
-function populateBbpsBillerSelect(category) {
-  activeBbpsCategory = category;
-  document.querySelectorAll(".bbps-category-tab").forEach((tab) => {
-    tab.classList.toggle("active", tab.dataset.category === category);
-  });
-  ui.bbpsIdentifierLabel.textContent =
-    BBPS_IDENTIFIER_LABELS[category] || "Last 4 Digits of Account";
-
-  const filtered = bbpsBillerCatalog.filter((item) => item.category === category);
-  ui.bbpsBillerSelect.innerHTML = "";
-  filtered.forEach((biller) => {
-    const opt = document.createElement("option");
-    opt.value = biller.biller_key;
-    opt.textContent = biller.biller_name;
-    ui.bbpsBillerSelect.appendChild(opt);
-  });
+async function afterChange(result, doneMessage) {
+  if (!result.ok) {
+    appendChatMessage("assistant", result.detail);
+    return;
+  }
+  applyLedgerFromServer(result.data.ledger);
+  if (doneMessage) appendChatMessage("assistant", doneMessage);
 }
+
+async function deleteBill(bill, emiCount) {
+  const extra = emiCount ? ` Its ${emiCount} EMI${emiCount > 1 ? "s" : ""} will be removed too.` : "";
+  if (!(await askConfirm(`Delete ${bill.biller_name}?`, `This removes it from your list.${extra}`))) return;
+  await afterChange(await apiFetch(`/api/bills/${bill.id}`, { method: "DELETE" }), `${bill.biller_name} was deleted.`);
+}
+
+async function deleteEmi(e) {
+  if (!(await askConfirm(`Delete ${e.title}?`, "This EMI will be removed from your list."))) return;
+  await afterChange(await apiFetch(`/api/emis/${e.kind}/${e.id}`, { method: "DELETE" }), `${e.title} was deleted.`);
+}
+
+async function deleteStatement(stmt) {
+  if (!(await askConfirm(`Delete this statement?`, `${stmt.biller_name} (${stmt.period_label}) will be removed.`))) return;
+  await afterChange(await apiFetch(`/api/statements/${stmt.id}`, { method: "DELETE" }));
+}
+
+// ---------------------------------------------------------------------- add / edit forms
+const addState = { kind: "bill", billType: "CREDIT_CARD", editBillId: null, editEmi: null };
+const $ = (id) => document.getElementById(id);
+
+function showFormError(id, message) {
+  const box = $(id);
+  box.textContent = message || "";
+  box.classList.toggle("hidden", !message);
+}
+
+function setBillType(type) {
+  addState.billType = type;
+  document.querySelectorAll("#billTypeSwitch .segment").forEach((b) => b.classList.toggle("active", b.dataset.billType === type));
+  $("billMinField").classList.toggle("hidden", type !== "CREDIT_CARD");
+  $("billLast4Label").textContent = type === "CREDIT_CARD" ? "Last 4 digits of card" : "Last 4 digits of account or consumer number";
+  $("billName").placeholder = type === "CREDIT_CARD" ? "e.g. HDFC Millennia" : "e.g. BESCOM electricity, Airtel postpaid";
+}
+
+function setAddKind(kind) {
+  addState.kind = kind;
+  document.querySelectorAll("#addKindSwitch .segment").forEach((b) => b.classList.toggle("active", b.dataset.kind === kind));
+  $("billForm").classList.toggle("hidden", kind !== "bill");
+  $("emiForm").classList.toggle("hidden", kind !== "emi");
+  showFormError("billFormError", "");
+  showFormError("emiFormError", "");
+}
+
+function fillEmiViaOptions(selected) {
+  const select = $("emiVia");
+  const current = selected || select.value;
+  select.innerHTML = "";
+  (lastLedger.bills || [])
+    .filter((b) => b.bill_type === "CREDIT_CARD")
+    .forEach((b) => {
+      const opt = document.createElement("option");
+      opt.value = `card:${b.id}`;
+      opt.textContent = `${b.biller_name} credit card ••${b.account_last4}`;
+      select.appendChild(opt);
+    });
+  const loan = document.createElement("option");
+  loan.value = "loan";
+  loan.textContent = "A loan or finance company";
+  select.appendChild(loan);
+  if (current && [...select.options].some((o) => o.value === current)) select.value = current;
+  $("emiLenderField").classList.toggle("hidden", select.value !== "loan");
+}
+
+function updateRemainingHint() {
+  const total = parseInt($("emiTotalMonths").value, 10);
+  const paid = parseInt($("emiPaidMonths").value || "0", 10);
+  const hint = $("emiRemainingHint");
+  hint.textContent = Number.isFinite(total) && Number.isFinite(paid) && paid >= 0 && paid < total ? `${total - paid} month${total - paid === 1 ? "" : "s"} left to pay` : "";
+}
+
+function openAddModal(kind = "bill", editing = null) {
+  addState.editBillId = editing && editing.bill ? editing.bill.id : null;
+  addState.editEmi = editing && editing.emi ? editing.emi : null;
+  const isEdit = Boolean(editing);
+  $("addKindSwitch").classList.toggle("hidden", isEdit);
+  $("addModalTitle").textContent = isEdit ? (kind === "bill" ? "Edit card or bill" : "Edit EMI") : "Add to SpeakOut";
+  $("addModalSubtitle").textContent = isEdit
+    ? "Saving counts as a new cycle: it becomes unpaid again."
+    : "Enter the figures from your bill or EMI schedule.";
+  setAddKind(kind);
+
+  const b = editing && editing.bill;
+  setBillType(b ? b.bill_type : "CREDIT_CARD");
+  $("billName").value = b ? b.biller_name : "";
+  $("billLast4").value = b ? b.account_last4 : "";
+  $("billDueDate").value = b ? b.due_date : "";
+  $("billTotal").value = b ? b.total_due : "";
+  $("billMin").value = b && b.bill_type === "CREDIT_CARD" ? b.min_due : "";
+
+  const e = editing && editing.emi;
+  fillEmiViaOptions(e ? (e.kind === "card" ? `card:${e.raw.card_bill_id}` : "loan") : undefined);
+  if (e) $("emiVia").disabled = true; else $("emiVia").disabled = false;
+  $("emiItem").value = e ? e.title : "";
+  $("emiLender").value = e && e.kind === "loan" ? e.raw.lender_name : "";
+  $("emiMonthly").value = e ? e.monthly : "";
+  $("emiDueDate").value = e ? e.due : "";
+  $("emiTotalMonths").value = e ? e.total : "";
+  $("emiPaidMonths").value = e ? e.done : "";
+  updateRemainingHint();
+  openModal("addModalBackdrop");
+  (kind === "bill" ? $("billName") : $("emiItem")).focus();
+}
+
+function positiveNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+$("openAddButton").addEventListener("click", () => openAddModal(
+  !$("emisTabPanel").classList.contains("hidden") ? "emi" : "bill"
+));
+document.querySelectorAll("#addKindSwitch .segment").forEach((b) => b.addEventListener("click", () => setAddKind(b.dataset.kind)));
+document.querySelectorAll("#billTypeSwitch .segment").forEach((b) => b.addEventListener("click", () => setBillType(b.dataset.billType)));
+$("emiVia").addEventListener("change", () => $("emiLenderField").classList.toggle("hidden", $("emiVia").value !== "loan"));
+["emiTotalMonths", "emiPaidMonths"].forEach((id) => $(id).addEventListener("input", updateRemainingHint));
+
+$("billForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = $("billName").value.trim();
+  const total = positiveNumber($("billTotal").value);
+  const minRaw = $("billMin").value.trim();
+  if (name.length < 2) return showFormError("billFormError", "Enter the name of the card or bill.");
+  if (!/^\d{4}$/.test($("billLast4").value.trim())) return showFormError("billFormError", "Enter exactly 4 digits.");
+  if (!$("billDueDate").value) return showFormError("billFormError", "Choose the due date.");
+  if (!total) return showFormError("billFormError", "Enter the total amount due, more than 0.");
+  if (addState.billType === "CREDIT_CARD" && minRaw && (positiveNumber(minRaw) === null || Number(minRaw) > total))
+    return showFormError("billFormError", "The minimum due must be more than 0 and not more than the total.");
+  showFormError("billFormError", "");
+  const body = {
+    name, bill_type: addState.billType, last4: $("billLast4").value.trim(), total_due: String(total),
+    min_due: addState.billType === "CREDIT_CARD" && minRaw ? minRaw : null, due_date: $("billDueDate").value,
+  };
+  const button = $("billSaveButton");
+  button.disabled = true;
+  const result = addState.editBillId
+    ? await apiFetch(`/api/bills/${addState.editBillId}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    : await postJson("/api/bills", body);
+  button.disabled = false;
+  if (!result.ok) return showFormError("billFormError", result.detail);
+  closeModal("addModalBackdrop");
+  await afterChange(result, `${name} was saved. Ask me about it any time.`);
+});
+
+$("emiForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const item = $("emiItem").value.trim();
+  const via = $("emiVia").value;
+  const monthly = positiveNumber($("emiMonthly").value);
+  const totalMonths = parseInt($("emiTotalMonths").value, 10);
+  const paidMonths = parseInt($("emiPaidMonths").value || "0", 10);
+  if (item.length < 2) return showFormError("emiFormError", "Enter what the EMI is for.");
+  if (via === "loan" && $("emiLender").value.trim().length < 2) return showFormError("emiFormError", "Enter the lender's name.");
+  if (!monthly) return showFormError("emiFormError", "Enter the monthly EMI amount, more than 0.");
+  if (!Number.isInteger(totalMonths) || totalMonths < 1 || totalMonths > 120) return showFormError("emiFormError", "Total months must be between 1 and 120.");
+  if (!Number.isInteger(paidMonths) || paidMonths < 0 || paidMonths >= totalMonths) return showFormError("emiFormError", "Months already paid must be less than the total months.");
+  if (!$("emiDueDate").value) return showFormError("emiFormError", "Choose the next EMI due date.");
+  showFormError("emiFormError", "");
+  const isLoan = via === "loan";
+  const body = {
+    kind: isLoan ? "loan" : "card", card_bill_id: isLoan ? null : Number(via.split(":")[1]),
+    lender: isLoan ? $("emiLender").value.trim() : null, item, monthly: String(monthly),
+    total_months: totalMonths, paid_months: paidMonths, due_date: $("emiDueDate").value,
+  };
+  const button = $("emiSaveButton");
+  button.disabled = true;
+  const editing = addState.editEmi;
+  const result = editing
+    ? await apiFetch(`/api/emis/${editing.kind}/${editing.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    : await postJson("/api/emis", body);
+  button.disabled = false;
+  if (!result.ok) return showFormError("emiFormError", result.detail);
+  closeModal("addModalBackdrop");
+  await afterChange(result, `${item} was saved. It has ${totalMonths - paidMonths} months left.`);
+});
+
 
 async function loadHealthAndLedger() {
-  const [healthRes, ledgerRes, billersRes] = await Promise.all([
-    apiFetch("/health"),
-    apiFetch("/api/ledger"),
-    apiFetch("/api/bbps/billers"),
-  ]);
+  const [healthRes, ledgerRes] = await Promise.all([apiFetch("/health"), apiFetch("/api/ledger")]);
 
   if (healthRes.ok) {
     const h = healthRes.data;
@@ -978,7 +1084,6 @@ async function loadHealthAndLedger() {
       : sttSupported
       ? `Web Speech (${SPEECH_LANG_MAP[activeLang]}) + 5-Alt Domain Reranker`
       : "Browser STT unavailable";
-    statusSnapshot.bbps = (h.dependencies && h.dependencies.demo_billers_mode) || "Demo billers (fixed sample amounts)";
     statusSnapshot.sarvam = (h.dependencies && h.dependencies.sarvam_api) || "Key not set";
     statusSnapshot.timezone = h.timezone;
   } else {
@@ -989,15 +1094,11 @@ async function loadHealthAndLedger() {
     statusSnapshot.ledgerMode = ledgerRes.data.is_sample_data
       ? "Private session: sample data"
       : "Private session: contains an uploaded statement";
-    renderLedgerDashboard(ledgerRes.data);
+    applyLedgerFromServer(ledgerRes.data);
   } else {
     statusSnapshot.ledgerMode = ledgerRes.detail;
   }
 
-  if (billersRes.ok) {
-    bbpsBillerCatalog = billersRes.data.billers || [];
-    populateBbpsBillerSelect(activeBbpsCategory);
-  }
   renderDiagnosticsModal();
 }
 
@@ -1359,20 +1460,6 @@ document.querySelectorAll(".ledger-tab-button").forEach((btn) => {
   btn.addEventListener("click", () => switchLedgerTab(btn.dataset.tab));
 });
 
-document.querySelectorAll(".bbps-category-tab").forEach((tab) => {
-  tab.addEventListener("click", () => {
-    ui.bbpsFetchFeedback.classList.add("hidden");
-    populateBbpsBillerSelect(tab.dataset.category);
-  });
-});
-
-ui.quickActionLinkBill.addEventListener("click", () => {
-  ui.bbpsFetchFeedback.classList.add("hidden");
-  populateBbpsBillerSelect("CREDIT_CARD");
-  openModal("bbpsModalBackdrop");
-});
-
-ui.quickActionScamCheck.addEventListener("click", () => openModal("scamModalBackdrop"));
 ui.quickActionPdfVault.addEventListener("click", () => openModal("pdfModalBackdrop"));
 ui.openDiagnosticsButton.addEventListener("click", () => {
   renderDiagnosticsModal();
@@ -1457,8 +1544,8 @@ document.querySelectorAll("[data-close-modal]").forEach((btn) => {
 
 [
   ui.languageModalBackdrop,
-  ui.bbpsModalBackdrop,
-  ui.scamModalBackdrop,
+  document.getElementById("addModalBackdrop"),
+  document.getElementById("confirmModalBackdrop"),
   ui.pdfModalBackdrop,
   ui.diagnosticsModalBackdrop,
 ].forEach((backdrop) => {
@@ -1467,86 +1554,6 @@ document.querySelectorAll("[data-close-modal]").forEach((btn) => {
       backdrop.classList.add("hidden");
     }
   });
-});
-
-ui.fetchBbpsBillButton.addEventListener("click", async () => {
-  const biller_key = ui.bbpsBillerSelect.value;
-  const mobile_number = ui.bbpsMobileInput.value.trim();
-  const identifier_last4 = ui.bbpsLast4Input.value.trim();
-
-  if (!/^[6-9]\d{9}$/.test(mobile_number)) {
-    ui.bbpsFetchFeedback.classList.remove("hidden");
-    ui.bbpsFetchFeedback.textContent = "Enter a valid 10-digit Indian mobile number starting with 6-9.";
-    return;
-  }
-  if (!/^\d{4}$/.test(identifier_last4)) {
-    ui.bbpsFetchFeedback.classList.remove("hidden");
-    ui.bbpsFetchFeedback.textContent = "Enter the exact 4 digits of your card or account number.";
-    return;
-  }
-
-  const result = await postJson("/api/bbps/fetch-bill", { biller_key, mobile_number, identifier_last4, lang: activeLang });
-  const data = result.data;
-  if (!result.ok) {
-    playErrorEarcon();
-    ui.bbpsFetchFeedback.classList.remove("hidden");
-    ui.bbpsFetchFeedback.textContent = `Error: ${result.detail}`;
-    return;
-  }
-
-  ui.bbpsMobileInput.value = "";
-  ui.bbpsLast4Input.value = "";
-  ui.bbpsFetchFeedback.classList.add("hidden");
-  closeModal("bbpsModalBackdrop");
-
-  if (data.entity_kind === "loan_emi" && data.loan) {
-    highlightedEntityKey = `loan:${data.loan.id}`;
-    switchLedgerTab("emis");
-  } else {
-    highlightedEntityKey = `bill:${data.bill.biller_key}`;
-    switchLedgerTab("bills");
-  }
-
-  await loadHealthAndLedger();
-  setTimeout(() => {
-    highlightedEntityKey = null;
-  }, 4000);
-
-  appendChatMessage("assistant", data.spoken_confirmation);
-  playDoneEarcon();
-  speakAloud(data.spoken_confirmation, activeLang);
-});
-
-ui.runScamCheckButton.addEventListener("click", async () => {
-  const text = ui.smsMessageField.value.trim();
-  if (!text) return;
-  const result = await postJson("/api/scam/check", {
-    text,
-    sender_header: ui.smsSenderField.value.trim(),
-    lang: activeLang,
-  });
-  if (!result.ok) {
-    playErrorEarcon();
-    appendChatMessage("assistant", result.detail);
-    return;
-  }
-  const data = result.data;
-  const isRed = data.verdict_key === "red";
-  ui.scamVerdictPill.textContent = data.verdict;
-  ui.scamVerdictPill.className = `tag-pill ${isRed ? "tag-danger" : "tag-warning"}`;
-  // A "risk score" only makes sense when red flags were found. Otherwise say plainly that nothing was proven.
-  ui.scamScoreText.textContent = isRed ? `Risk: ${data.risk_score}/100` : uiText("scam_not_a_score");
-  ui.scamRiskMeterFill.className = `risk-bar-fill ${isRed ? "risk-high" : "risk-medium"}`;
-  ui.scamRiskMeterFill.style.width = `${isRed ? Math.max(8, data.risk_score) : 35}%`;
-  ui.scamReasonsList.innerHTML = "";
-  (data.reasons || []).forEach((reason) => {
-    const li = document.createElement("li");
-    li.textContent = reason;
-    ui.scamReasonsList.appendChild(li);
-  });
-  ui.scamVerdictCard.classList.remove("hidden");
-  appendChatMessage("assistant", data.spoken_warning);
-  speakAloud(data.spoken_warning, activeLang);
 });
 
 ui.pdfUploadInput.addEventListener("change", () => {

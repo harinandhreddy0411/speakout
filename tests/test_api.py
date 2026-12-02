@@ -183,47 +183,6 @@ def test_large_print_download_has_a_safe_filename_and_is_not_cached(api_env):
 
 
 # --------------------------------------------------------------------------- demo billers
-def test_demo_billers_are_labelled_as_demo_not_live_data(api_env):
-    _, _, client = api_env
-    data = client.get("/api/bbps/billers").json()
-    assert data["mode"] == "DEMO_BILLERS" and "not live" in data["notice"].lower()
-
-
-def test_demo_biller_fetch_adds_bill_and_enables_voice_query(api_env):
-    _, _, client = api_env
-    fetched = client.post(
-        "/api/bbps/fetch-bill", json={"biller_key": "icici", "mobile_number": "9876543210", "identifier_last4": "5519"}
-    )
-    assert fetched.status_code == 200
-    body = fetched.json()
-    assert body["bill"]["biller_key"] == "icici" and body["bill"]["total_due"] == 8940
-    reply = turn(client, "How much is my ICICI card bill?", sid="bbps-voice")
-    assert "ICICI Amazon Pay Credit Card" in reply["spoken_text"] and "8,940" in reply["spoken_text"]
-
-
-def test_demo_loan_fetch_adds_loan_emi_and_updates_counts(api_env):
-    _, _, client = api_env
-    before = client.get("/api/ledger").json()["summary"]
-    fetched = client.post(
-        "/api/bbps/fetch-bill",
-        json={"biller_key": "tatacapital", "mobile_number": "9876543210", "identifier_last4": "8841", "lang": "te"},
-    )
-    assert fetched.status_code == 200 and fetched.json()["entity_kind"] == "loan_emi"
-    assert any("\u0c00" <= ch <= "\u0c7f" for ch in fetched.json()["spoken_confirmation"])
-    after = client.get("/api/ledger").json()["summary"]
-    assert after["emi_count"] == before["emi_count"] + 1
-    assert after["total_cycle_due"] == before["total_cycle_due"] + 2450
-    assert client.post("/api/bbps/fetch-bill", json={"biller_key": "nope", "mobile_number": "9876543210", "identifier_last4": "1234"}).status_code == 404
-
-
-def test_refetching_a_loan_mid_confirmation_voids_the_confirmation(api_env):
-    repo, _, client = api_env
-    body = {"biller_key": "tatacapital", "mobile_number": "9876543210", "identifier_last4": "8841"}
-    client.post("/api/bbps/fetch-bill", json=body)
-    assert turn(client, "pay tata capital", sid="loan-refetch")["state"] == "CONFIRMING_PAYMENT"
-    client.post("/api/bbps/fetch-bill", json=body)
-    assert turn(client, "confirm pay", sid="loan-refetch")["handoff"] is None
-    assert repo.count_payment_handoffs() == 0
 
 
 # --------------------------------------------------------------------------- voice + scam over HTTP
@@ -260,18 +219,6 @@ def test_voice_language_switching_preserves_ui(api_env):
     assert r_hi["switched_lang"] == "hi"
 
 
-def test_scam_endpoint_returns_a_verdict_in_the_chosen_language(api_env):
-    _, _, client = api_env
-    red = client.post(
-        "/api/scam/check",
-        json={"text": "Your HDFC account will be suspended today. Click http://hdfc-secure-login.xyz/verify", "lang": "te"},
-    ).json()
-    assert red["verdict_key"] == "red" and red["risk_score"] >= 75
-    assert any("\u0c00" <= ch <= "\u0c7f" for ch in red["verdict"])
-    calm = client.post("/api/scam/check", json={"text": "Hello, lunch tomorrow?", "lang": "en"}).json()
-    assert calm["verdict_key"] == "cant" and "SAFE" not in calm["verdict"].upper().replace("UNSAFE", "")
-
-
 def test_tts_falls_back_to_the_browser_voice_when_edge_tts_fails(api_env, monkeypatch):
     from app import tts_service
 
@@ -288,8 +235,3 @@ def test_tts_falls_back_to_the_browser_voice_when_edge_tts_fails(api_env, monkey
 
 
 # --------------------------------------------------------------------------- limits
-def test_requests_over_the_limit_get_429(api_env, monkeypatch):
-    _, _, client = api_env
-    monkeypatch.setitem(main_module.LIMITERS, "scam", SlidingWindowLimiter(2, 60))
-    statuses = [client.post("/api/scam/check", json={"text": "hello there", "lang": "en"}).status_code for _ in range(3)]
-    assert statuses == [200, 200, 429]
