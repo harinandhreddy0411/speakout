@@ -1,6 +1,22 @@
-# SpeakOut! — your cards, bills and EMIs, by voice
+<p align="center"><img src="static/logo.svg" width="84" alt="SpeakOut logo" /></p>
+<h1 align="center">SpeakOut!</h1>
+<p align="center"><b>Ask about your cards, bills and EMIs out loud, in English, Hindi or Telugu.</b><br/>Built for people who find small text and busy screens hard.</p>
 
-**Live demo:** <https://speakout-voice-companion.onrender.com> (free hosting: the first load after idle can take about 50 seconds)
+<p align="center">
+  <a href="https://speakout-voice-companion.onrender.com"><b>Open the live demo</b></a>
+  <!-- When the video is public, remove these comment marks and put in the real link:
+  &nbsp;·&nbsp; <a href="https://youtu.be/YOUR_VIDEO_ID"><b>Watch the 3-minute video</b></a>
+  -->
+</p>
+<p align="center"><sub>The demo runs on free hosting that sleeps when nobody visits, so the first load can take about 50 seconds. Please wait for the page to appear.<br/><b>This is a public demo: use sample or redacted data only.</b></sub></p>
+
+<p align="center"><img src="docs/screenshots/home-desktop.png" width="760" alt="SpeakOut: a spoken question about a TV EMI and its answer, with the large microphone button" /></p>
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/screenshots/home-phone.png" width="250" alt="SpeakOut on a phone" /><br/><sub>On a phone</sub></td>
+    <td align="center"><img src="docs/screenshots/add-emi.png" width="440" alt="Adding an EMI with months paid and months left" /><br/><sub>Add an EMI: amount, months paid, months left</sub></td>
+  </tr>
+</table>
 
 SpeakOut keeps your credit cards, bills and EMIs in one clean list and lets you **ask about them by voice in English, Hinglish, Hindi or Telugu**: what is due this week, how many EMI months are left, what is overdue. It reads the answer back and hands a payment to your UPI app only after you confirm.
 
@@ -13,7 +29,7 @@ It is a hackathon **prototype**. This README says exactly what is real and what 
    - Edit or delete anything with the pencil and bin icons. Editing a bill starts a new cycle, so it becomes unpaid again.
 2. **Ask by voice** (Chrome or Edge, tap the big blue microphone) or type: *"What bills are due this week?"*, *"How many months left on my TV EMI?"*, *"What is overdue?"*. If two EMIs match, it asks which one; it never guesses.
 3. **Pay**: *"Pay my BESCOM bill"* → it reads back biller, amount and date → say exactly **"Confirm pay"** (or tap **Confirm Payment**). Any negation cancels: *"I do not confirm payment"*, *"payment cheyyodhu"*, *"payment mat karo"*.
-4. **Statements**: upload an encrypted bank statement PDF to read its bills and EMIs, and print a 22-point large-print copy.
+4. **Statements**: upload an encrypted bank statement PDF to read its bills and EMIs, and print a 22-point large-print copy. **On the public demo, use the sample statement or a redacted one.**
 5. **Reset to sample data** (footer) restores the sample ledger.
 
 ## Run it
@@ -42,6 +58,7 @@ Tests: `pip install -r requirements-dev.txt && pytest`. End-to-end against a run
 * A layout it cannot read gets a message naming what is missing. It never falls back to sample data. Scanned (image-only) PDFs are refused. Limits: 10 MB, 30 pages.
 
 ## Privacy and data handling
+- **The public demo is for sample or redacted data only.** Treat any hosted demo as untrusted with real financial documents, including this one.
 - Each browser gets a random, HttpOnly cookie and its **own private ledger** (its own SQLite file). Visitors cannot see, change or download each other's data.
 - A PDF file is read in memory and **never written to disk**; the password is never stored or logged.
 - Everything you add or read from a statement stays in your private session and is **deleted after 30 minutes of inactivity**, when you press **Reset to sample data**, or when the server restarts. The number of live sessions is capped.
